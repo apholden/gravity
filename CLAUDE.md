@@ -13,6 +13,7 @@ Simulates three bodies under mutual Newtonian gravity in 2D. It prints their sta
 ## Layout
 
 - `src/`: library modules and the thin binary. See `src/CLAUDE.md`.
+- `.github/workflows/ci.yml`: runs the formatting check, clippy and the unit tests on every pull request.
 - `.vscode/`: build, test and debug configuration. See `.vscode/CLAUDE.md`.
 
 ## Key facts
