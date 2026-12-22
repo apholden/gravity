@@ -10,5 +10,24 @@ Using this, I was able to observe the velocities change direction over time,
 implying that 3 bodies, placed in an asymetric pattern, is enough to introduce
 angular momentum.
 
-To compile this code, it depends on the [Boost Libraries](https://www.boost.org/),
-specifically the math constants and multiprecision libraries.
+## Build and run
+
+```sh
+cargo run --release
+```
+
+## Test
+
+```sh
+cargo test
+```
+
+## Modules
+
+- `entity`: the `Entity` body (mass, position, velocity, acceleration) and its update step.
+- `physics`: the gravitational constant, pairwise attraction and force application.
+- `simulation`: the `Simulation` that steps all entities.
+- `format`: output formatting matching C++ default stream output (`%g`).
+- `main.rs`: the binary, which sets up the three bodies and prints their state.
+
+The simulation uses `f64`, and its printed output matches the original 50-digit C++ version.
