@@ -31,7 +31,5 @@ cargo test
 - `physics`: the gravitational constant and the pairwise accelerations.
 - `integrator`: the 4th-order Runge-Kutta step that advances all entities.
 - `simulation`: the `Simulation` that steps all entities through the integrator.
-- `format`: output formatting matching C++ default stream output (`%g`).
+- `format`: number and entity formatting, six significant digits.
 - `main.rs`: the binary, which sets up the three bodies and prints their state.
-
-The simulation uses `f64`, and its printed output matches the original 50-digit C++ version.

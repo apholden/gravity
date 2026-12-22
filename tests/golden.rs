@@ -1,4 +1,4 @@
-//! Checks the program's output against output captured from the original C++ program.
+//! Checks the program's output against the stored reference output.
 
 use std::process::Command;
 

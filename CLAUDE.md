@@ -20,5 +20,4 @@ Simulates three bodies under mutual Newtonian gravity in 2D. It prints their sta
 ## Key facts
 
 - No dependencies: `[dependencies]` is empty. Use `f64` and `std` only.
-- Ported from C++. The last C++ on `main` (Euler) is `git show 49764cf:gravity.cc`. The RK4 version ported here is commit f8f3c4c, on the unmerged branch `claude/runge-kutta-integration-fd5IU`.
 - Printed output must stay byte-identical to `tests/fixtures/expected_output.txt`, unless a behaviour change is intended.

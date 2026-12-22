@@ -1,7 +1,6 @@
 //! Text rendering for entities.
 //!
-//! Real numbers are rendered the way C++'s default `std::ostream` renders a `double`, so the
-//! output matches the original program byte for byte.
+//! Real numbers are rendered with six significant digits, following the `%g` convention.
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -14,8 +13,7 @@ const SIGNIFICANT_DIGITS: usize = 6;
 /// Converts an angle from radians to degrees.
 const RADIANS_TO_DEGREES: f64 = 180.0 / PI;
 
-/// Renders a real number the way C++'s default `std::ostream` does: `printf("%g")` with six
-/// significant digits.
+/// Renders a real number with six significant digits, like `printf("%g")`.
 ///
 /// Trailing zeros are removed. Scientific notation is used when the decimal exponent is below
 /// -4 or at least 6, and its exponent has a sign and at least two digits. Infinities render as

@@ -26,7 +26,7 @@ fn offset(base: &[Vec2], scale: f64, slope: &[Vec2]) -> Vec<Vec2> {
 
 /// Returns `k1 + 2 * k2 + 2 * k3 + k4`, component-wise, for each body.
 ///
-/// The sum is accumulated left to right, as in the original C++ program.
+/// The sum is accumulated left to right, because the golden output depends on the rounding order.
 fn weighted_sum(k1: &[Vec2], k2: &[Vec2], k3: &[Vec2], k4: &[Vec2]) -> Vec<Vec2> {
     k1.iter()
         .zip(k2)
