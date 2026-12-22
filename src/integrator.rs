@@ -15,7 +15,7 @@ type Vec2 = (f64, f64);
 
 /// Returns `base + scale * slope`, component-wise, for each body.
 ///
-/// The operations are written in this order on purpose: the golden output depends on the
+/// The operations are written in this order on purpose: the printed output depends on the
 /// floating-point rounding of `scale * slope` being added to `base`.
 fn offset(base: &[Vec2], scale: f64, slope: &[Vec2]) -> Vec<Vec2> {
     base.iter()
@@ -26,7 +26,7 @@ fn offset(base: &[Vec2], scale: f64, slope: &[Vec2]) -> Vec<Vec2> {
 
 /// Returns `k1 + 2 * k2 + 2 * k3 + k4`, component-wise, for each body.
 ///
-/// The sum is accumulated left to right, because the golden output depends on the rounding order.
+/// The sum is accumulated left to right, because the printed output depends on the rounding order.
 fn weighted_sum(k1: &[Vec2], k2: &[Vec2], k3: &[Vec2], k4: &[Vec2]) -> Vec<Vec2> {
     k1.iter()
         .zip(k2)
