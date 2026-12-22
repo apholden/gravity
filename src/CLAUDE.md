@@ -1,20 +1,19 @@
 # src
 
-Dependency direction: `entity` <- `physics` <- `simulation`; `format` depends on `entity`.
+Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` depends on `entity`.
 
-- `entity.rs`: `Entity` (fixed mass, public position, velocity and acceleration) and `update(dt)`.
-- `physics.rs`: `G`, `attraction` (a non-negative magnitude) and `add_force` (applies the force as accelerations, F/m, to both bodies).
-- `simulation.rs`: `Simulation::step`, which applies all pairwise forces, then updates every body.
+- `entity.rs`: `Entity` (fixed mass, public position and velocity).
+- `physics.rs`: `G` and `accelerations`, which returns the pairwise gravitational acceleration of each body from the masses and the given positions.
+- `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `physics::accelerations`.
+- `simulation.rs`: `Simulation::step`, which calls `rk4_step`.
 - `format.rs`: `format_real`, and `Display` for `Entity` and `EntityList`.
 - `main.rs` is thin: it holds the constants and uses the `gravity` library crate.
-- `entity.rs` rustdoc links to `physics::add_force`. That is a doc link only, not a code dependency.
 
 Invariants:
 
 - Floating-point operation order determines the golden output. Do not use `mul_add`, `hypot` or `powi`, and do not reorder arithmetic.
-- `Entity::update` updates velocity before position (semi-implicit Euler).
-- `add_force` adds to accelerations. `Entity::update` resets them to zero.
-- `Simulation::step` visits each pair once, with `outer` from 0 up and `inner` over the entities before it. The order is part of the output.
+- `rk4_step` evaluates four stages in order (k1 at the current state, then k2 and k3 at the midpoints, then k4 at the endpoint). The final combination is `y0 + dt * SIXTH * (k1 + 2*k2 + 2*k3 + k4)`, summed left to right.
+- `accelerations` visits each pair once, with the outer index `i` from 0 up and the inner `j` over the entities before it. The order is part of the output.
 - `format_real` mimics C++ `ostream` default `%g` with six significant digits.
 - In rustdoc, link the module as [`mod@format`], because `format` is also a macro.
 - Unit tests go in a `#[cfg(test)] mod tests` at the bottom of each module.

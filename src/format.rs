@@ -11,6 +11,9 @@ use crate::entity::Entity;
 /// Number of significant digits in a rendered real number.
 const SIGNIFICANT_DIGITS: usize = 6;
 
+/// Converts an angle from radians to degrees.
+const RADIANS_TO_DEGREES: f64 = 180.0 / PI;
+
 /// Renders a real number the way C++'s default `std::ostream` does: `printf("%g")` with six
 /// significant digits.
 ///
@@ -91,7 +94,7 @@ fn scientific(digits: &str, exponent: i32) -> String {
 impl fmt::Display for Entity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let speed = (self.v_x * self.v_x + self.v_y * self.v_y).sqrt();
-        let angle = self.v_y.atan2(self.v_x) * 180.0 / PI;
+        let angle = self.v_y.atan2(self.v_x) * RADIANS_TO_DEGREES;
         write!(
             f,
             "p{},{}, v{}∠{}",

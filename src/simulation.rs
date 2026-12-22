@@ -1,7 +1,7 @@
 //! Stepping a whole system of bodies through time.
 
 use crate::entity::Entity;
-use crate::physics::{add_force, attraction};
+use crate::integrator::rk4_step;
 
 /// A system of bodies that is advanced in fixed time steps.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,26 +21,9 @@ impl Simulation {
         &self.entities
     }
 
-    /// Advances the system by one time step.
-    ///
-    /// Every pair of bodies pulls on each other, and the resulting forces are added to the
-    /// accelerations. Then every body is updated over the time step.
+    /// Advances the system by one time step, using [`rk4_step`].
     pub fn step(&mut self) {
-        // Loop over all pairs of entities and calculate the force between them due to gravity.
-        // Then add the force to each entity.
-        for outer in 0..self.entities.len() {
-            let (inners, rest) = self.entities.split_at_mut(outer);
-            let outer_entity = &mut rest[0];
-            for inner_entity in inners.iter_mut() {
-                let force = attraction(outer_entity, inner_entity);
-                add_force(inner_entity, outer_entity, force);
-            }
-        }
-
-        let dt = self.dt;
-        for entity in &mut self.entities {
-            entity.update(dt);
-        }
+        rk4_step(&mut self.entities, self.dt);
     }
 }
 
@@ -84,9 +67,10 @@ mod tests {
 
     #[test]
     fn two_bodies_move_toward_each_other_symmetrically() {
-        // Bodies of mass 1 at x = -1 and x = 1 are 2 apart, so the force on each is
-        // G * 1 * 1 / 2^2 = G / 4, directed toward the other body.
-        // After one step of length DT from rest, each speed is (G / 4) * DT.
+        // Bodies of mass 1 at x = -1 and x = 1 are 2 apart, so the acceleration on each is
+        // G * 1 / 2^2 = G / 4, directed toward the other body. The bodies barely move during
+        // one step, so the RK4 velocity after one step from rest matches G / 4 * DT to within
+        // rounding.
         let mut sim = Simulation::new(
             vec![Entity::new(1.0, -1.0, 0.0), Entity::new(1.0, 1.0, 0.0)],
             DT,
@@ -179,21 +163,20 @@ mod tests {
     }
 
     #[test]
-    fn accelerations_are_zero_after_a_step() {
-        let mut sim = Simulation::new(
-            vec![
-                Entity::new(1.0, -1.0, 0.0),
-                Entity::new(1.0, 1.0, 0.0),
-                Entity::new(2.0, 1.0, 1.0),
-            ],
-            DT,
-        );
+    fn step_matches_rk4_step() {
+        let entities = vec![
+            Entity::new(1.0, -1.0, 0.0),
+            Entity::new(1.0, 1.0, 0.0),
+            Entity::new(2.0, 1.0, 1.0),
+        ];
+        let mut sim = Simulation::new(entities.clone(), DT);
+        let mut direct = entities;
+
         for _ in 0..10 {
             sim.step();
-            for body in sim.entities() {
-                assert_eq!(body.a_x, 0.0);
-                assert_eq!(body.a_y, 0.0);
-            }
+            rk4_step(&mut direct, DT);
         }
+
+        assert_eq!(sim.entities(), direct.as_slice());
     }
 }

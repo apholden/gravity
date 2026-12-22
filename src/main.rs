@@ -6,9 +6,9 @@ use gravity::entity::Entity;
 use gravity::format::EntityList;
 use gravity::simulation::Simulation;
 
-const TOTAL_STEPS: usize = 1_000_000;
+const TOTAL_STEPS: usize = 100_000;
 const STEPS_PER_PRINT: usize = TOTAL_STEPS / 100;
-const TIME_STEP: f64 = 0.01;
+const TIME_STEP: f64 = 0.1;
 
 fn main() -> io::Result<()> {
     let entities = vec![
