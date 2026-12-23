@@ -1,8 +1,18 @@
-# A grid of 121 bodies, for either program: the settings of each program, then the initial state.
+# A grid of 121 bodies, for either program: the settings, then the initial state.
 #
 # There is one body for each integer point from (-5, -5) to (5, 5). Its x and y are each offset
 # from that point by an independent random amount from -0.5 to 0.5, and its mass is random from 0.5
 # to 5 kg. All were drawn uniformly, once, and are fixed here. The bodies start at rest.
+
+# Settings for the physics, which both programs use.
+
+[physics]
+# Gravity is softened at distances near or below this length, in metres: the pull between two bodies
+# is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
+#
+# Without softening, bodies that nearly collide pull so hard that a fixed time step cannot follow
+# them, and they are flung away at false speeds. Zero gives exactly Newtonian gravity.
+softening_length = 0.1
 
 # Settings for the `gravity` binary, which prints the state of the bodies.
 

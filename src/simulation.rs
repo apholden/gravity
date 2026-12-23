@@ -8,12 +8,20 @@ use crate::integrator::rk4_step;
 pub struct Simulation {
     entities: Vec<Entity>,
     dt: f64,
+    softening_length: f64,
 }
 
 impl Simulation {
     /// Creates a simulation of `entities`, advanced by `dt` on each step.
-    pub fn new(entities: Vec<Entity>, dt: f64) -> Self {
-        Self { entities, dt }
+    ///
+    /// `softening_length` softens gravity at short range, as in
+    /// [`accelerations`](crate::physics::accelerations). Zero gives Newton's law.
+    pub fn new(entities: Vec<Entity>, dt: f64, softening_length: f64) -> Self {
+        Self {
+            entities,
+            dt,
+            softening_length,
+        }
     }
 
     /// Returns the bodies in the system.
@@ -23,7 +31,7 @@ impl Simulation {
 
     /// Advances the system by one time step, using [`rk4_step`].
     pub fn step(&mut self) {
-        rk4_step(&mut self.entities, self.dt);
+        rk4_step(&mut self.entities, self.dt, self.softening_length);
     }
 }
 
@@ -44,7 +52,7 @@ mod tests {
 
     #[test]
     fn empty_system_steps_without_panicking() {
-        let mut sim = Simulation::new(Vec::new(), DT);
+        let mut sim = Simulation::new(Vec::new(), DT, 0.0);
         for _ in 0..10 {
             sim.step();
         }
@@ -53,7 +61,7 @@ mod tests {
 
     #[test]
     fn lone_body_stays_at_rest() {
-        let mut sim = Simulation::new(vec![Entity::new(1.0, 2.0, -3.0)], DT);
+        let mut sim = Simulation::new(vec![Entity::new(1.0, 2.0, -3.0)], DT, 0.0);
         for _ in 0..100 {
             sim.step();
         }
@@ -74,6 +82,7 @@ mod tests {
         let mut sim = Simulation::new(
             vec![Entity::new(1.0, -1.0, 0.0), Entity::new(1.0, 1.0, 0.0)],
             DT,
+            0.0,
         );
         sim.step();
 
@@ -105,6 +114,7 @@ mod tests {
                 Entity::new(1.0, 0.0, 1.0),
             ],
             DT,
+            0.0,
         );
         sim.step();
 
@@ -131,6 +141,7 @@ mod tests {
                 Entity::new(2.0, 1.0, 1.0),
             ],
             DT,
+            0.0,
         );
 
         let momentum = |sim: &Simulation| {
@@ -169,12 +180,12 @@ mod tests {
             Entity::new(1.0, 1.0, 0.0),
             Entity::new(2.0, 1.0, 1.0),
         ];
-        let mut sim = Simulation::new(entities.clone(), DT);
+        let mut sim = Simulation::new(entities.clone(), DT, 0.0);
         let mut direct = entities;
 
         for _ in 0..10 {
             sim.step();
-            rk4_step(&mut direct, DT);
+            rk4_step(&mut direct, DT, 0.0);
         }
 
         assert_eq!(sim.entities(), direct.as_slice());

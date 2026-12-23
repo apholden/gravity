@@ -16,22 +16,31 @@ pub const G: f64 = 6.67430e-11;
 /// F = G * m_i * m_j / r^2
 /// ```
 ///
-/// which is split into components along the line joining the pair. Each body's acceleration is
+/// softened at short range as described below, which is split into components along the line joining the pair. Each body's acceleration is
 /// its component divided by its own mass (Newton's second law), so the two accelerations of a
 /// pair are equal and opposite in momentum: `m_i * a_i + m_j * a_j = 0`.
+///
+/// `softening_length` is the Plummer softening length `s`, in metres. It replaces `1 / r^2` with
+/// `r / (r^2 + s^2)^(3/2)`, so the pull of a pair stays finite and falls to zero as the bodies meet,
+/// and is almost unchanged when `r` is much longer than `s`. Zero gives exactly Newton's law.
 ///
 /// Returns one `(a_x, a_y)` pair per entity, in the same order as `entities`.
 ///
 /// # Panics
 ///
 /// Panics if `entities` and `positions` have different lengths.
-pub fn accelerations(entities: &[Entity], positions: &[(f64, f64)]) -> Vec<(f64, f64)> {
+pub fn accelerations(
+    entities: &[Entity],
+    positions: &[(f64, f64)],
+    softening_length: f64,
+) -> Vec<(f64, f64)> {
     assert_eq!(
         entities.len(),
         positions.len(),
         "one position is needed per entity"
     );
 
+    let softening_squared = softening_length * softening_length;
     let n = entities.len();
     let mut acc = vec![(0.0, 0.0); n];
 
@@ -43,7 +52,10 @@ pub fn accelerations(entities: &[Entity], positions: &[(f64, f64)]) -> Vec<(f64,
 
             let m_i = entities[i].mass();
             let m_j = entities[j].mass();
-            let f = G * m_i * m_j / d_squared;
+            // Without softening, `softened` equals `d_squared` and the square root is exactly 1, so
+            // the result is bit-for-bit that of G * m_i * m_j / d_squared.
+            let softened = d_squared + softening_squared;
+            let f = G * m_i * m_j / softened * (d_squared / softened).sqrt();
 
             let theta = dy.atan2(dx);
             let f_x = f * theta.cos();
@@ -85,7 +97,7 @@ mod tests {
     fn pull_unit(p1: (f64, f64), p2: (f64, f64)) -> [(f64, f64); 2] {
         let entities = [Entity::new(1.0, p1.0, p1.1), Entity::new(1.0, p2.0, p2.1)];
         let positions = [p1, p2];
-        let acc = accelerations(&entities, &positions);
+        let acc = accelerations(&entities, &positions, 0.0);
         [acc[0], acc[1]]
     }
 
@@ -96,7 +108,7 @@ mod tests {
         // G * 1 / 25 = 2.66972e-12, along (-3, -4) / 5.
         let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(2.0, 3.0, 4.0)];
         let positions = [(0.0, 0.0), (3.0, 4.0)];
-        let acc = accelerations(&entities, &positions);
+        let acc = accelerations(&entities, &positions, 0.0);
 
         assert_relative(acc[0].0, 5.33944e-12 * 0.6, 1e-12);
         assert_relative(acc[0].1, 5.33944e-12 * 0.8, 1e-12);
@@ -111,7 +123,7 @@ mod tests {
         let magnitude = |d: f64| {
             let entities = [Entity::new(1.0, 0.0, 0.0), mass.clone()];
             let positions = [(0.0, 0.0), (d, 0.0)];
-            let acc = accelerations(&entities, &positions);
+            let acc = accelerations(&entities, &positions, 0.0);
             acc[1].0.hypot(acc[1].1)
         };
 
@@ -183,7 +195,7 @@ mod tests {
         // lighter body accelerates four times as hard.
         let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(4.0, 1.0, 0.0)];
         let positions = [(0.0, 0.0), (1.0, 0.0)];
-        let acc = accelerations(&entities, &positions);
+        let acc = accelerations(&entities, &positions, 0.0);
 
         // Body 0 (mass 1) is pulled by body 1 (mass 4): G * 4 / 1 = 4G.
         assert_relative(acc[0].0, 4.0 * G, 1e-12);
@@ -206,7 +218,7 @@ mod tests {
             Entity::new(0.7, 0.3, 0.9),
         ];
         let positions = [(1.5, -0.5), (-2.0, 3.0), (0.3, 0.9)];
-        let acc = accelerations(&entities, &positions);
+        let acc = accelerations(&entities, &positions, 0.0);
 
         let p_x: f64 = entities.iter().zip(&acc).map(|(e, a)| e.mass() * a.0).sum();
         let p_y: f64 = entities.iter().zip(&acc).map(|(e, a)| e.mass() * a.1).sum();
@@ -230,12 +242,12 @@ mod tests {
             Entity::new(3.0, 0.0, 1.5),
         ];
         let positions = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.5)];
-        let all = accelerations(&entities, &positions);
+        let all = accelerations(&entities, &positions, 0.0);
 
         let pair = |i: usize, j: usize| {
             let es = [entities[i].clone(), entities[j].clone()];
             let ps = [positions[i], positions[j]];
-            accelerations(&es, &ps)
+            accelerations(&es, &ps, 0.0)
         };
         let from_01 = pair(0, 1);
         let from_02 = pair(0, 2);
@@ -257,7 +269,7 @@ mod tests {
         // The entities sit far away, but the supplied positions put the bodies one unit apart.
         let entities = [Entity::new(1.0, 100.0, 100.0), Entity::new(1.0, -50.0, 7.0)];
         let positions = [(1.0, 0.0), (0.0, 0.0)];
-        let acc = accelerations(&entities, &positions);
+        let acc = accelerations(&entities, &positions, 0.0);
 
         assert_near(acc[0].0, -G, 1e-20);
         assert_near(acc[0].1, 0.0, 1e-20);
@@ -265,23 +277,47 @@ mod tests {
         assert_near(acc[1].1, 0.0, 1e-20);
     }
 
+    /// The pull on a unit mass at distance `r` from another, with softening length `s`.
+    fn softened_pull(r: f64, s: f64) -> f64 {
+        let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(1.0, r, 0.0)];
+        accelerations(&entities, &[(0.0, 0.0), (r, 0.0)], s)[0].0
+    }
+
+    #[test]
+    fn softening_follows_the_plummer_law() {
+        // r = 3 and s = 4 give r^2 + s^2 = 25, so the pull is G * 3 / 125.
+        assert_relative(softened_pull(3.0, 4.0), G * 3.0 / 125.0, 1e-12);
+    }
+
+    #[test]
+    fn softening_limits_the_pull_only_at_short_range() {
+        // Far away, the pull is Newton's. Close in, it falls towards zero instead of growing.
+        assert_relative(softened_pull(1_000.0, 0.1), G / 1e6, 1e-7);
+        assert_relative(softened_pull(1e-6, 0.1), G * 1e-6 / 1e-3, 1e-7);
+    }
+
+    #[test]
+    fn softened_bodies_at_one_point_do_not_pull() {
+        assert_eq!(softened_pull(0.0, 0.1), 0.0);
+    }
+
     #[test]
     fn lone_body_has_no_acceleration() {
         let entities = [Entity::new(3.0, 1.0, 2.0)];
-        let acc = accelerations(&entities, &[(1.0, 2.0)]);
+        let acc = accelerations(&entities, &[(1.0, 2.0)], 0.0);
 
         assert_eq!(acc, vec![(0.0, 0.0)]);
     }
 
     #[test]
     fn empty_system_has_no_accelerations() {
-        assert!(accelerations(&[], &[]).is_empty());
+        assert!(accelerations(&[], &[], 0.0).is_empty());
     }
 
     #[test]
     #[should_panic(expected = "one position is needed per entity")]
     fn mismatched_lengths_panic() {
         let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(1.0, 1.0, 0.0)];
-        accelerations(&entities, &[(0.0, 0.0)]);
+        accelerations(&entities, &[(0.0, 0.0)], 0.0);
     }
 }

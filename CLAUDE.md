@@ -23,5 +23,5 @@ Simulates the bodies in a TOML scene file (three by default) under mutual Newton
 ## Key facts
 
 - Any package may use crates. Prefer an established library over rewriting what it does.
-- The settings live only in the scene file: `[cli]` for `gravity` and `[viewer]` for `gravity-viewer`. The code has no defaults for them, and both programs require every key. Change `scene.toml`, not the code.
+- The settings live only in the scene file: `[physics]` for both programs, `[cli]` for `gravity` and `[viewer]` for `gravity-viewer`. The code has no defaults for them, and both programs require every key. Change `scene.toml`, not the code.
 - The root `Cargo.toml` is the workspace, and the root package stays the default member.
