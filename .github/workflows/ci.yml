@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run unit tests
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked

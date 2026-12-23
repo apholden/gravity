@@ -1,0 +1,13 @@
+//! A simple simulation of Newtonian gravity acting on multiple bodies in 2D.
+//!
+//! - [`entity`]: a body's state: its mass, position and velocity.
+//! - [`physics`]: the gravitational acceleration between bodies.
+//! - [`integrator`]: advancing bodies through time with fourth-order Runge-Kutta.
+//! - [`simulation`]: stepping a whole system of bodies through time.
+//! - [`mod@format`]: rendering bodies as text.
+
+pub mod entity;
+pub mod format;
+pub mod integrator;
+pub mod physics;
+pub mod simulation;

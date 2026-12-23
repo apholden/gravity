@@ -4,13 +4,23 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Compile",
+            "label": "Build",
             "type": "shell",
-            "command": "g++ -o gravity gravity.cc",
-            "problemMatcher": [],
+            "command": "cargo build",
+            "problemMatcher": "$rustc",
             "group": {
                 "kind": "build",
                 "isDefault": true
+            }
+        },
+        {
+            "label": "Test",
+            "type": "shell",
+            "command": "cargo test",
+            "problemMatcher": "$rustc",
+            "group": {
+                "kind": "test",
+                "isDefault": false
             }
         }
     ]
