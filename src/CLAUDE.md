@@ -1,19 +1,19 @@
 # src
 
-Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` and `scene_file` depend on `entity`.
+Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` and `scene_file` depend on `entity`, and `scene_file` on `physics` for `Gravity`.
 
 - `entity.rs`: `Entity` (fixed mass, public position and velocity).
-- `physics.rs`: `G` and `accelerations`, which returns the pairwise gravitational acceleration of each body from the masses, the given positions and the softening length.
-- `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `physics::accelerations`.
+- `physics.rs`: `G`, `C` and `Gravity`, the law that the scene file selects. `Gravity::accelerations` calls one of two functions. `relativistic_accelerations` adds the first post-Newtonian (Einstein-Infeld-Hoffmann) correction, which also depends on the velocities. `accelerations` returns the pairwise Newtonian acceleration of each body from the masses, the given positions and the softening length.
+- `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `Gravity::accelerations` at each stage's positions and velocities.
 - `simulation.rs`: `Simulation::step`, which calls `rk4_step`.
-- `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `physics` (the `[physics]` settings, which both programs use), `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position and colour). `main.rs` and the viewer both use it.
+- `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `physics` (the `[physics]` settings, which both programs use), `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position, velocity and colour). `main.rs` and the viewer both use it.
 - `format.rs`: `format_real`, and `Display` for `Entity` and `EntityList`.
 - `main.rs` is thin: it reads the `[cli]` settings and the bodies from the scene file, and uses the `gravity` library crate. It holds no settings.
 
 Invariants:
 
 - The order and values of the bodies in the root `scene.toml` are part of the printed output, so change them only with the output. The values in its `[physics]` and `[cli]` sections are part of the printed output too, so change them only with the output.
-- `scene_file` parses with the `toml` and `serde` crates. Every section and key is required, and unknown keys are errors.
+- `scene_file` parses with the `toml` and `serde` crates. Every section and key is required except a body's `velocity` and the `[viewer]` key `viewport`, and unknown keys are errors.
 - The settings live only in the scene file. The code has no defaults for them.
 - `scene_file` rejects masses that are not finite and above zero and bodies that share a position, because `accelerations` would divide by zero.
 - A `softening_length` of zero must give bit-for-bit the unsoftened result, so that the default output does not change.

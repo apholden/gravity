@@ -2,24 +2,27 @@
 
 use crate::entity::Entity;
 use crate::integrator::rk4_step;
+use crate::physics::Gravity;
 
 /// A system of bodies that is advanced in fixed time steps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Simulation {
     entities: Vec<Entity>,
     dt: f64,
+    gravity: Gravity,
     softening_length: f64,
 }
 
 impl Simulation {
     /// Creates a simulation of `entities`, advanced by `dt` on each step.
     ///
-    /// `softening_length` softens gravity at short range, as in
-    /// [`accelerations`](crate::physics::accelerations). Zero gives Newton's law.
-    pub fn new(entities: Vec<Entity>, dt: f64, softening_length: f64) -> Self {
+    /// `gravity` is the law that the bodies follow. `softening_length` softens it at short range,
+    /// as in [`accelerations`](crate::physics::accelerations). Zero gives no softening.
+    pub fn new(entities: Vec<Entity>, dt: f64, gravity: Gravity, softening_length: f64) -> Self {
         Self {
             entities,
             dt,
+            gravity,
             softening_length,
         }
     }
@@ -31,7 +34,12 @@ impl Simulation {
 
     /// Advances the system by one time step, using [`rk4_step`].
     pub fn step(&mut self) {
-        rk4_step(&mut self.entities, self.dt, self.softening_length);
+        rk4_step(
+            &mut self.entities,
+            self.dt,
+            self.gravity,
+            self.softening_length,
+        );
     }
 }
 
@@ -52,7 +60,7 @@ mod tests {
 
     #[test]
     fn empty_system_steps_without_panicking() {
-        let mut sim = Simulation::new(Vec::new(), DT, 0.0);
+        let mut sim = Simulation::new(Vec::new(), DT, Gravity::Newtonian, 0.0);
         for _ in 0..10 {
             sim.step();
         }
@@ -61,7 +69,12 @@ mod tests {
 
     #[test]
     fn lone_body_stays_at_rest() {
-        let mut sim = Simulation::new(vec![Entity::new(1.0, 2.0, -3.0)], DT, 0.0);
+        let mut sim = Simulation::new(
+            vec![Entity::new(1.0, 2.0, -3.0)],
+            DT,
+            Gravity::Newtonian,
+            0.0,
+        );
         for _ in 0..100 {
             sim.step();
         }
@@ -82,6 +95,7 @@ mod tests {
         let mut sim = Simulation::new(
             vec![Entity::new(1.0, -1.0, 0.0), Entity::new(1.0, 1.0, 0.0)],
             DT,
+            Gravity::Newtonian,
             0.0,
         );
         sim.step();
@@ -114,6 +128,7 @@ mod tests {
                 Entity::new(1.0, 0.0, 1.0),
             ],
             DT,
+            Gravity::Newtonian,
             0.0,
         );
         sim.step();
@@ -141,6 +156,7 @@ mod tests {
                 Entity::new(2.0, 1.0, 1.0),
             ],
             DT,
+            Gravity::Newtonian,
             0.0,
         );
 
@@ -180,12 +196,12 @@ mod tests {
             Entity::new(1.0, 1.0, 0.0),
             Entity::new(2.0, 1.0, 1.0),
         ];
-        let mut sim = Simulation::new(entities.clone(), DT, 0.0);
+        let mut sim = Simulation::new(entities.clone(), DT, Gravity::Newtonian, 0.0);
         let mut direct = entities;
 
         for _ in 0..10 {
             sim.step();
-            rk4_step(&mut direct, DT, 0.0);
+            rk4_step(&mut direct, DT, Gravity::Newtonian, 0.0);
         }
 
         assert_eq!(sim.entities(), direct.as_slice());

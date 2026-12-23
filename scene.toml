@@ -7,10 +7,16 @@
 # Settings for the physics, which both programs use.
 
 [physics]
+# The law of gravity: "newtonian", or "general-relativity" for the Newtonian pull plus the leading
+# (first post-Newtonian) correction from general relativity.
+#
+# The correction is about G * m / (c^2 * r) of the pull, or v^2 / c^2 if that is larger. That is
+# too small to change the result for kilogram masses, and needs masses like those of stars to show.
+gravity = "newtonian"
 # Gravity is softened at distances near or below this length, in metres: the pull between two bodies
 # is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
 #
-# Zero gives exactly Newtonian gravity.
+# Zero gives no softening.
 softening_length = 0.0
 
 # Settings for the `gravity` binary, which prints the state of the bodies.
@@ -57,11 +63,26 @@ arrow_shaft_width_mm = 0.3
 arrow_head_length_mm = 1.5
 # Width of an arrow's head, in millimetres.
 arrow_head_width_mm = 1.2
+# Simulated seconds that a trail spans behind each body, fading from the body's colour to the
+# background. Zero for no trails.
+#
+# At the viewer's time scale of 1,500 simulated seconds per real second, 30,000 is about 20 real
+# seconds of path.
+trail_seconds = 30_000.0
+# Width of a trail, in millimetres. Above zero.
+trail_width_mm = 0.5
+# Optional: the region to show, in metres, with y pointing up. Without it, the view is fitted to the
+# bodies' starting positions. Give min (lower left corner) and max (upper right corner), each as
+# [x, y], with max above min on both axes. The whole region is visible, centred in the window.
+#
+# viewport = { min = [-1.0, -1.0], max = [1.0, 1.0] }
 
 # Each [[body]] needs:
 #   mass:     kilograms, above zero
 #   position: [x, y] in metres
 #   color:    "#RRGGBB" in sRGB, used by the viewer
+# and may give:
+#   velocity: [v_x, v_y] in metres per second; the body starts at rest when it is omitted
 #
 # The colors are colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito
 # orange, sky blue and bluish green.

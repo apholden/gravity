@@ -1,11 +1,54 @@
 //! The gravitational acceleration between bodies.
 
+use serde::Deserialize;
+
 use crate::entity::Entity;
 
 /// The gravitational constant, in m^3 kg^-1 s^-2.
 pub const G: f64 = 6.67430e-11;
 
-/// Computes the gravitational acceleration of every entity at the given positions.
+/// The speed of light in a vacuum, in m s^-1.
+pub const C: f64 = 299_792_458.0;
+
+/// The law of gravity that the bodies follow.
+///
+/// A scene file names it in kebab case: `"newtonian"` or `"general-relativity"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Gravity {
+    /// Newton's law of universal gravitation: see [`accelerations`].
+    Newtonian,
+    /// General relativity to first post-Newtonian order: see [`relativistic_accelerations`].
+    GeneralRelativity,
+}
+
+impl Gravity {
+    /// Computes the acceleration of every entity under this law, at the given positions and
+    /// velocities.
+    ///
+    /// Newtonian gravity ignores the velocities.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `entities`, `positions` and, for general relativity, `velocities` have different
+    /// lengths.
+    pub fn accelerations(
+        self,
+        entities: &[Entity],
+        positions: &[(f64, f64)],
+        velocities: &[(f64, f64)],
+        softening_length: f64,
+    ) -> Vec<(f64, f64)> {
+        match self {
+            Self::Newtonian => accelerations(entities, positions, softening_length),
+            Self::GeneralRelativity => {
+                relativistic_accelerations(entities, positions, velocities, softening_length)
+            }
+        }
+    }
+}
+
+/// Computes the Newtonian gravitational acceleration of every entity at the given positions.
 ///
 /// The entities supply only their masses. Their own positions are ignored, so the caller can
 /// evaluate the accelerations at trial positions, as the Runge-Kutta integrator does.
@@ -69,6 +112,101 @@ pub fn accelerations(
     }
 
     acc
+}
+
+/// Computes the acceleration of every entity under general relativity, to first post-Newtonian
+/// order, at the given positions and velocities.
+///
+/// General relativity has no exact solution for several bodies. This adds its leading correction,
+/// of order `1 / c^2`, to the Newtonian [`accelerations`], with the Einstein-Infeld-Hoffmann
+/// equations for point masses in harmonic coordinates. For body `i`, with `x = x_i - x_j`,
+/// `r = |x|`, `a_j` the Newtonian acceleration of body `j`, and `U_i` the sum of `G * m_k / r_ik`
+/// over the bodies `k` other than `i`, the correction is `1 / c^2` times the sum over `j` of
+///
+/// ```text
+/// G * m_j / r^3 * ( (x . (4 v_i - 3 v_j)) * (v_i - v_j) - x * B ) + 7/2 * G * m_j / r * a_j
+///
+/// B = v_i^2 + 2 v_j^2 - 4 v_i . v_j - 3/2 (x . v_j)^2 / r^2 - 4 U_i - U_j - 1/2 x . a_j
+/// ```
+///
+/// It holds while speeds are far below [`C`] and distances are far above `G * m / c^2`. It gives
+/// effects such as the precession of orbits, but not black holes or the energy lost to
+/// gravitational waves, which is of order `1 / c^5`.
+///
+/// Softening replaces every `r` above with `sqrt(r^2 + s^2)`, which matches the Newtonian
+/// softening and keeps the total momentum conserved to first post-Newtonian order.
+///
+/// # Panics
+///
+/// Panics if `entities`, `positions` and `velocities` have different lengths.
+pub fn relativistic_accelerations(
+    entities: &[Entity],
+    positions: &[(f64, f64)],
+    velocities: &[(f64, f64)],
+    softening_length: f64,
+) -> Vec<(f64, f64)> {
+    assert_eq!(
+        entities.len(),
+        velocities.len(),
+        "one velocity is needed per entity"
+    );
+
+    let newtonian = accelerations(entities, positions, softening_length);
+    let softening_squared = softening_length * softening_length;
+    let n = entities.len();
+    let separation = |i: usize, j: usize| {
+        let x = (
+            positions[i].0 - positions[j].0,
+            positions[i].1 - positions[j].1,
+        );
+        (x, dot(x, x) + softening_squared)
+    };
+
+    let potentials: Vec<f64> = (0..n)
+        .map(|i| {
+            (0..n)
+                .filter(|&j| j != i)
+                .map(|j| G * entities[j].mass() / separation(i, j).1.sqrt())
+                .sum()
+        })
+        .collect();
+
+    (0..n)
+        .map(|i| {
+            let v_i = velocities[i];
+            let mut correction = (0.0, 0.0);
+            for j in (0..n).filter(|&j| j != i) {
+                let (x, r_squared) = separation(i, j);
+                let v_j = velocities[j];
+                let a_j = newtonian[j];
+                let x_dot_v_j = dot(x, v_j);
+
+                let potential = G * entities[j].mass() / r_squared.sqrt();
+                let pull = potential / r_squared;
+                let bracket = dot(v_i, v_i) + 2.0 * dot(v_j, v_j)
+                    - 4.0 * dot(v_i, v_j)
+                    - 1.5 * x_dot_v_j * x_dot_v_j / r_squared
+                    - 4.0 * potentials[i]
+                    - potentials[j]
+                    - 0.5 * dot(x, a_j);
+                let along_velocity = 4.0 * dot(x, v_i) - 3.0 * x_dot_v_j;
+
+                correction.0 += pull * (along_velocity * (v_i.0 - v_j.0) - x.0 * bracket)
+                    + 3.5 * potential * a_j.0;
+                correction.1 += pull * (along_velocity * (v_i.1 - v_j.1) - x.1 * bracket)
+                    + 3.5 * potential * a_j.1;
+            }
+            (
+                newtonian[i].0 + correction.0 / (C * C),
+                newtonian[i].1 + correction.1 / (C * C),
+            )
+        })
+        .collect()
+}
+
+/// The dot product of two vectors.
+fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.0 * b.0 + a.1 * b.1
 }
 
 #[cfg(test)]
@@ -312,6 +450,57 @@ mod tests {
     #[test]
     fn empty_system_has_no_accelerations() {
         assert!(accelerations(&[], &[], 0.0).is_empty());
+    }
+
+    #[test]
+    fn relativity_matches_the_two_body_equation_at_rest() {
+        // At rest, the relative acceleration of two bodies of total mass M and symmetric mass
+        // ratio nu is -G M / r^2 * (1 - (4 + 2 nu) G M / (c^2 r)). Here G M / c^2 = 0.004 and
+        // nu = 3/16.
+        let mass = |length: f64| length * C * C / G;
+        let entities = [
+            Entity::new(mass(0.001), 0.0, 0.0),
+            Entity::new(mass(0.003), 2.0, 0.0),
+        ];
+        let acc = relativistic_accelerations(
+            &entities,
+            &[(0.0, 0.0), (2.0, 0.0)],
+            &[(0.0, 0.0), (0.0, 0.0)],
+            0.0,
+        );
+
+        let newton = 0.004 * C * C / 4.0;
+        let factor = 1.0 - (4.0 + 2.0 * 3.0 / 16.0) * 0.004 / 2.0;
+        assert_relative(acc[0].0 - acc[1].0, newton * factor, 1e-12);
+    }
+
+    #[test]
+    fn relativity_is_newtonian_for_light_slow_bodies() {
+        // G m / (c^2 r) is about 1e-27 here, far below the precision of an f64.
+        let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(2.0, 3.0, 4.0)];
+        let positions = [(0.0, 0.0), (3.0, 4.0)];
+        let velocities = [(1e-5, 0.0), (0.0, -1e-5)];
+
+        assert_eq!(
+            relativistic_accelerations(&entities, &positions, &velocities, 0.0),
+            accelerations(&entities, &positions, 0.0)
+        );
+    }
+
+    #[test]
+    fn relativity_leaves_a_lone_body_and_an_empty_system_unaccelerated() {
+        let entities = [Entity::new(3.0, 1.0, 2.0)];
+        let acc = relativistic_accelerations(&entities, &[(1.0, 2.0)], &[(5.0, 6.0)], 0.0);
+
+        assert_eq!(acc, vec![(0.0, 0.0)]);
+        assert!(relativistic_accelerations(&[], &[], &[], 0.0).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "one velocity is needed per entity")]
+    fn relativity_needs_a_velocity_per_entity() {
+        let entities = [Entity::new(1.0, 0.0, 0.0)];
+        relativistic_accelerations(&entities, &[(0.0, 0.0)], &[], 0.0);
     }
 
     #[test]

@@ -8,6 +8,9 @@ runs for 100,000 steps.  It prints the position and velocity of the objects ever
 1,000 steps.  The masses, step size, step count and print interval are the values of the default
 scene in `scene.toml`, and can be changed there. See [Scene files](#scene-files).
 
+A scene can use general relativity instead of Newtonian gravity: see
+[General relativity](#general-relativity).
+
 Using this, I was able to observe the velocities change direction over time,
 implying that 3 bodies, placed in an asymetric pattern, is enough to introduce
 angular momentum.
@@ -30,7 +33,8 @@ cargo run --release -- path/to/scene.toml
 
 A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the
 `gravity` binary, a `[viewer]` table for `gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene,
-and `grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets.
+`grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets, and `precession.toml` is
+two neutron-star-like bodies on orbits that show general relativity's precession.
 
 ```toml
 [[body]]
@@ -41,19 +45,51 @@ color = "#E69F00"
 
 - `mass`: kilograms, above zero.
 - `position`: `[x, y]` in metres. No two bodies may share a position.
+- `velocity`: optional, `[v_x, v_y]` in metres per second. Zero when omitted.
 - `color`: `"#RRGGBB"` in sRGB. Only the viewer uses it.
 
-Bodies start at rest. The settings are below. The "Default scene" column gives the values in
-`scene.toml`, which you can change.
+A body with no `velocity` starts at rest. The settings are below. The "Default scene" column gives
+the values in `scene.toml`, which you can change.
 
 `[physics]`, read by both programs:
 
 | Key                | Meaning                                                                | Default scene |
 | ------------------ | ---------------------------------------------------------------------- | ------------- |
-| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for exactly Newtonian gravity, or above. | `0.0` |
+| `gravity`          | The law of gravity: `"newtonian"` or `"general-relativity"`.           | `"newtonian"` |
+| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for no softening, or above. | `0.0` |
 
 Softening stops bodies that nearly collide from being flung away at false speeds, which happens
 when the pull grows too fast for the time step to follow. `grid.toml` uses `0.1`.
+
+### General relativity
+
+General relativity has no exact solution for several bodies, so `gravity = "general-relativity"`
+adds its leading correction, the first post-Newtonian order, to the Newtonian pull. It uses the
+Einstein-Infeld-Hoffmann equations, which are also used for the orbits of the planets. They give
+effects such as the precession of orbits. They do not give black holes or gravitational waves, and
+they hold only while speeds are far below the speed of light `c` and distances are far above
+`G * m / c^2` (about 1.5 km for the Sun).
+
+The correction is about `G * m / (c^2 * r)` of the pull, or `v^2 / c^2` if that is larger. For the
+kilogram masses in `scene.toml` and `grid.toml` that is about 1e-27 to 1e-24, too small to change
+the output. It shows in scenes with masses like those of stars, such as `precession.toml`: two
+bodies of about 1.4 solar masses on elongated orbits, which start 1,100 km apart at their farthest
+points. Under general relativity the long axis of their orbits turns about 10.5 degrees per orbit,
+counterclockwise. The program does not print the angle, so view the scene to see it:
+
+```sh
+cargo run -p gravity-viewer --release -- precession.toml
+```
+
+The trails show the turning. Each trail spans four orbits, so the four loops that it draws are
+offset from one another by the turn of the long axis.
+
+Set `gravity` to `"newtonian"` in that file and the axis stays still, so the turning comes from the
+correction alone. The bodies reach about 8% of the speed of light at closest approach, so this
+first-order correction is an approximation there; higher orders, which are left out, would change
+the angle somewhat.
+
+### Program settings
 
 `[cli]`, read by `gravity`:
 
@@ -76,9 +112,13 @@ when the pull grows too fast for the time step to follow. `grid.toml` uses `0.1`
 | `arrow_shaft_width_mm` | Width of an arrow's shaft, in millimetres.                                               | `0.3`              |
 | `arrow_head_length_mm` | Length of an arrow's head, in millimetres.                                               | `1.5`              |
 | `arrow_head_width_mm`  | Width of an arrow's head, in millimetres.                                                | `1.2`              |
+| `trail_seconds`        | Simulated seconds that a trail spans, fading to the background. Zero for no trails.      | `30_000.0`         |
+| `trail_width_mm`       | Width of a trail, in millimetres.                                                        | `0.5`              |
+| `viewport`             | Optional region to show, as `{ min = [x, y], max = [x, y] }` in metres. Without it, the view is fitted to the bodies' starting positions. | none |
 
-Both programs require every section and key, and unknown keys are errors. The code has no
-defaults for these settings, so the file must give all of them.
+Both programs require every section and key except a body's `velocity` and the viewer's
+`viewport`, and unknown keys are errors. The code has no defaults for these settings, so the file
+must give every required key.
 
 ## Viewer
 
@@ -108,6 +148,9 @@ What it shows:
   scene file.
 - Each body has a fine arrow for its velocity. The arrow starts at the dot's rim and points in
   the direction of travel.
+- Each body has a trail behind it: its path over the last `trail_seconds` simulated seconds (30,000
+  in the default scene, about 20 real seconds), `trail_width_mm` wide, fading from the body's colour
+  to the background. The trails are drawn under the dots and arrows.
 - The simulation advances at `time_scale` simulated seconds per real second (1,500 in the default
   scene). In the default scene, two of the bodies pass close to each other at about 77,000
   simulated seconds, 51 real seconds in, and the first body leaves the fixed view after about
@@ -116,8 +159,12 @@ What it shows:
   default scene) at its present velocity, which is about 13 real seconds at the default rate.
 - A gap between frames longer than `max_frame_seconds` (one real second in the default scene),
   such as a hidden window, is a pause: the simulation does not advance across it.
-- The view is fitted to the bodies' starting positions, so the positions fill 90% of the window
-  along the tighter axis. The view does not follow the bodies as they move.
+- Without a `viewport` setting, the view is fitted to the bodies' starting positions, so the
+  positions fill 90% of the window along the tighter axis.
+- With `viewport`, the region from `min` to `max` (lower left to upper right, in metres) is centred
+  and fills the window along the tighter axis, so the other axis shows more than the region. The
+  scale is the same on both axes.
+- Neither view follows the bodies as they move.
 
 Close the window or press Escape to exit.
 
@@ -138,7 +185,7 @@ cargo test --workspace
 The `gravity` library and binary:
 
 - `entity`: the `Entity` body (mass, position, velocity).
-- `physics`: the gravitational constant and the pairwise accelerations.
+- `physics`: the physical constants and the accelerations under each law of gravity.
 - `integrator`: the 4th-order Runge-Kutta step that advances all entities.
 - `simulation`: the `Simulation` that steps all entities through the integrator.
 - `scene_file`: the reader for TOML scene files: the `[cli]` and `[viewer]` settings and the bodies.
@@ -149,7 +196,8 @@ The `gravity-viewer` package in `viewer/`:
 
 - `main.rs`: the window and event loop, the `[viewer]` settings and the command-line options.
 - `renderer.rs`: the Vulkan renderer, which draws a vertex list each frame.
-- `scene.rs`: the triangles for the dots and velocity arrows.
+- `scene.rs`: the triangles for the trails, dots and velocity arrows.
+- `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
 - `viewport.rs`: the mapping from metres to pixels and to Vulkan coordinates.
 - `shader/`: the shader crate, written with rust-gpu. Its compiled output is `src/shader.spv`,
   which is committed so that a normal build needs only stable Rust. After any shader change,

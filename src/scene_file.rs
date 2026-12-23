@@ -1,11 +1,13 @@
 //! Reading a scene from a TOML scene file: the settings, and the initial bodies.
 //!
-//! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity` binary, one `[viewer]` table for the Vulkan
-//! viewer, and one `[[body]]` table per body. Every key is required, and unknown keys are errors:
+//! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity`
+//! binary, one `[viewer]` table for the Vulkan viewer, and one `[[body]]` table per body. Every key
+//! is required except a body's `velocity` and the viewer's `viewport`, and unknown keys are errors:
 //!
 //! ```toml
 //! [physics]
-//! softening_length = 0.0       # metres, zero for exactly Newtonian gravity
+//! gravity = "newtonian"        # or "general-relativity"
+//! softening_length = 0.0       # metres, zero for no softening
 //!
 //! [cli]
 //! total_steps = 100_000        # steps to simulate
@@ -15,11 +17,13 @@
 //! [viewer]
 //! time_scale = 1_500.0         # simulated seconds per real second
 //! # ... the other viewer keys are listed in ViewerSettings
+//! viewport = { min = [-1.0, -1.0], max = [1.0, 1.0] }  # optional: the region to show, in metres
 //!
 //! [[body]]
-//! mass = 1.0              # kilograms, above zero
-//! position = [-0.5, 0.0]  # x and y in metres
-//! color = "#E69F00"       # sRGB
+//! mass = 1.0                # kilograms, above zero
+//! position = [-0.5, 0.0]    # x and y in metres
+//! velocity = [0.0, 0.5]     # optional: x and y in metres per second, at rest when omitted
+//! color = "#E69F00"         # sRGB
 //! ```
 
 use std::fs;
@@ -31,6 +35,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::entity::Entity;
+use crate::physics::Gravity;
 
 /// The scene file that the binaries read when none is given, relative to the working directory.
 pub const DEFAULT_PATH: &str = "scene.toml";
@@ -52,9 +57,10 @@ pub struct Scene {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhysicsSettings {
+    /// The law of gravity that the bodies follow.
+    pub gravity: Gravity,
     /// The distance below which gravity is softened, in metres: see
-    /// [`accelerations`](crate::physics::accelerations). Zero, for exactly Newtonian gravity, or
-    /// above.
+    /// [`accelerations`](crate::physics::accelerations). Zero, for no softening, or above.
     #[serde(deserialize_with = "zero_or_positive")]
     pub softening_length: f64,
 }
@@ -108,12 +114,37 @@ pub struct ViewerSettings {
     /// Width of an arrow's head, in millimetres. Above zero.
     #[serde(deserialize_with = "positive")]
     pub arrow_head_width_mm: f64,
+    /// Simulated seconds that a trail spans behind each body. Zero for no trails, or above.
+    #[serde(deserialize_with = "zero_or_positive")]
+    pub trail_seconds: f64,
+    /// Width of a trail, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub trail_width_mm: f64,
+    /// The region of the plane to show, from the optional `viewport` key. When it is absent, the
+    /// viewer fits the view to the bodies' starting positions instead.
+    #[serde(default, deserialize_with = "viewport")]
+    pub viewport: Option<ViewportBounds>,
+}
+
+/// The region that the viewer shows, from the `viewport` key of `[viewer]`.
+///
+/// `min` is the lower left corner and `max` the upper right corner, in metres with y pointing up.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewportBounds {
+    /// The x and y of the lower left corner, in metres.
+    #[serde(deserialize_with = "viewport_min")]
+    pub min: [f64; 2],
+    /// The x and y of the upper right corner, in metres. Above `min` on both axes.
+    #[serde(deserialize_with = "viewport_max")]
+    pub max: [f64; 2],
 }
 
 /// A body as a scene file describes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
-    /// The body's initial state, at rest.
+    /// The body's initial state: its mass and position, and its velocity, which is zero when the
+    /// scene file omits it.
     pub entity: Entity,
     /// The body's colour: red, green and blue in sRGB.
     pub color: [u8; 3],
@@ -147,6 +178,7 @@ pub fn parse(text: &str) -> Result<Scene, String> {
         let BodyTable {
             mass,
             position: [x, y],
+            velocity: [v_x, v_y],
             color,
         } = table.into_inner();
         if bodies.iter().any(|b| b.entity.x == x && b.entity.y == y) {
@@ -155,10 +187,10 @@ pub fn parse(text: &str) -> Result<Scene, String> {
                 "line {line}: another body is already at position [{x}, {y}]"
             ));
         }
-        bodies.push(Body {
-            entity: Entity::new(mass, x, y),
-            color,
-        });
+        let mut entity = Entity::new(mass, x, y);
+        entity.v_x = v_x;
+        entity.v_y = v_y;
+        bodies.push(Body { entity, color });
     }
     Ok(Scene {
         physics: file.physics,
@@ -186,6 +218,9 @@ struct BodyTable {
     mass: f64,
     #[serde(deserialize_with = "position")]
     position: [f64; 2],
+    /// Optional: the body starts at rest when it is omitted.
+    #[serde(default, deserialize_with = "velocity")]
+    velocity: [f64; 2],
     #[serde(deserialize_with = "color")]
     color: [u8; 3],
 }
@@ -218,16 +253,70 @@ fn zero_or_positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D
 }
 
 /// Reads a position, which must be two finite numbers: TOML also has `inf` and `nan`.
+fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "position must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads a velocity in metres per second, which must be two finite numbers, like a position.
+fn velocity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "velocity must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads exactly two finite numbers, or fails with `message`.
 ///
 /// It reads a `Vec` first, because reading a `[f64; 2]` directly ignores any further numbers.
-fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+fn two_finite_numbers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    message: &str,
+) -> Result<[f64; 2], D::Error> {
     let numbers = Vec::<f64>::deserialize(deserializer)?;
     match numbers[..] {
         [x, y] if x.is_finite() && y.is_finite() => Ok([x, y]),
-        _ => Err(D::Error::custom(
-            "position must be two finite numbers, such as [0.5, 1.0]",
-        )),
+        _ => Err(D::Error::custom(message)),
     }
+}
+
+/// Reads the lower left corner of the viewport, which must be two finite numbers.
+fn viewport_min<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "min must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads the upper right corner of the viewport, which must be two finite numbers.
+fn viewport_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "max must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads the optional `viewport`. Its corners are read by [`viewport_min`] and [`viewport_max`];
+/// here `max` must be above `min` on both axes, and the span of each axis must be finite.
+fn viewport<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ViewportBounds>, D::Error> {
+    let bounds = Option::<ViewportBounds>::deserialize(deserializer)?;
+    if let Some(ViewportBounds { min, max }) = &bounds {
+        if !(max[0] > min[0] && max[1] > min[1]) {
+            return Err(D::Error::custom(
+                "viewport max must be greater than min on both axes",
+            ));
+        }
+        if !((max[0] - min[0]).is_finite() && (max[1] - min[1]).is_finite()) {
+            return Err(D::Error::custom(
+                "viewport max - min must be finite on both axes",
+            ));
+        }
+    }
+    Ok(bounds)
 }
 
 /// Reads a window size, which must be exactly two finite numbers above zero: width, then
@@ -280,7 +369,7 @@ mod tests {
     }
 
     /// A valid `[physics]` section, with every key.
-    const PHYSICS: &str = "[physics]\nsoftening_length = 0.0\n";
+    const PHYSICS: &str = "[physics]\ngravity = \"newtonian\"\nsoftening_length = 0.0\n";
 
     /// A valid `[cli]` section, with every key.
     const CLI: &str = "[cli]\ntotal_steps = 100\nsteps_per_print = 10\ntime_step = 0.1\n";
@@ -295,7 +384,9 @@ mod tests {
         arrow_seconds = 20000.0\n\
         arrow_shaft_width_mm = 0.3\n\
         arrow_head_length_mm = 1.5\n\
-        arrow_head_width_mm = 1.2\n";
+        arrow_head_width_mm = 1.2\n\
+        trail_seconds = 30000.0\n\
+        trail_width_mm = 0.5\n";
 
     /// Non-positive and non-finite numbers, each of which must be rejected.
     const NOT_POSITIVE_OR_FINITE: [&str; 4] = ["0", "-1.0", "inf", "nan"];
@@ -336,6 +427,7 @@ mod tests {
         assert_eq!(
             scene.physics,
             PhysicsSettings {
+                gravity: Gravity::Newtonian,
                 softening_length: 0.0,
             }
         );
@@ -359,6 +451,9 @@ mod tests {
                 arrow_shaft_width_mm: 0.3,
                 arrow_head_length_mm: 1.5,
                 arrow_head_width_mm: 1.2,
+                trail_seconds: 30_000.0,
+                trail_width_mm: 0.5,
+                viewport: None,
             }
         );
 
@@ -374,6 +469,17 @@ mod tests {
                 body(2.0, 0.5, 1.0, [0x00, 0x9E, 0x73]),
             ]
         );
+    }
+
+    #[test]
+    fn repository_scenes_load_and_precession_uses_general_relativity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in [DEFAULT_PATH, "grid.toml", "precession.toml"] {
+            load(root.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+
+        let scene = load(root.join("precession.toml")).expect("the precession scene is valid");
+        assert_eq!(scene.physics.gravity, Gravity::GeneralRelativity);
     }
 
     #[test]
@@ -401,6 +507,123 @@ mod tests {
 
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0].entity, Entity::new(1.0, 1.0, -0.25));
+    }
+
+    #[test]
+    fn velocity_is_read_with_integers_and_negatives() {
+        let text = scene_with(&(body_with("mass = 1") + "velocity = [1, -2.5e-1]\n"));
+        let entity = &parse(&text).expect("valid").bodies[0].entity;
+
+        assert_eq!((entity.v_x, entity.v_y), (1.0, -0.25));
+    }
+
+    #[test]
+    fn velocity_is_zero_when_omitted() {
+        let text = scene_with(&body_with("mass = 1"));
+        let entity = &parse(&text).expect("valid").bodies[0].entity;
+
+        assert_eq!((entity.v_x, entity.v_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn velocity_must_be_two_finite_numbers() {
+        let body = body_with("mass = 1");
+        for value in ["[]", "[1.0]", "[1.0, 2.0, 3.0]", "[inf, 0.0]", "[0.0, nan]"] {
+            let text = scene_with(&format!("{body}velocity = {value}\n"));
+            assert_error(
+                &text,
+                "velocity must be two finite numbers, such as [0.5, 1.0]",
+            );
+        }
+    }
+
+    /// A one-body scene whose `[viewer]` table has `viewport` appended after its keys.
+    fn scene_with_viewport(viewport: &str) -> String {
+        format!("{}{viewport}", scene_with(&body_with("mass = 1")))
+    }
+
+    #[test]
+    fn viewport_is_none_when_missing() {
+        let viewer = parse(&scene_with(&body_with("mass = 1")))
+            .expect("valid")
+            .viewer;
+
+        assert_eq!(viewer.viewport, None);
+    }
+
+    #[test]
+    fn viewport_is_read_inline_and_as_a_table() {
+        let expected = Some(ViewportBounds {
+            min: [-2.0, -1.5],
+            max: [3.0, 0.5],
+        });
+
+        let inline = "viewport = { min = [-2.0, -1.5], max = [3.0, 0.5] }\n";
+        let viewer = parse(&scene_with_viewport(inline)).expect("valid").viewer;
+        assert_eq!(viewer.viewport, expected);
+
+        let table = "[viewer.viewport]\nmin = [-2.0, -1.5]\nmax = [3.0, 0.5]\n";
+        let viewer = parse(&scene_with_viewport(table)).expect("valid").viewer;
+        assert_eq!(viewer.viewport, expected);
+    }
+
+    #[test]
+    fn viewport_needs_both_corners() {
+        assert_error(
+            &scene_with_viewport("viewport = { max = [1.0, 1.0] }\n"),
+            "missing field `min`",
+        );
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1.0, -1.0] }\n"),
+            "missing field `max`",
+        );
+    }
+
+    #[test]
+    fn viewport_rejects_unknown_keys() {
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1.0, -1.0], max = [1.0, 1.0], top = 2 }\n"),
+            "unknown field `top`",
+        );
+    }
+
+    #[test]
+    fn viewport_corners_must_be_two_finite_numbers() {
+        for value in ["[]", "[1.0]", "[1.0, 2.0, 3.0]", "[inf, 0.0]", "[0.0, nan]"] {
+            let min = format!("viewport = {{ min = {value}, max = [5.0, 5.0] }}\n");
+            assert_error(
+                &scene_with_viewport(&min),
+                "min must be two finite numbers, such as [0.5, 1.0]",
+            );
+            let max = format!("viewport = {{ min = [-5.0, -5.0], max = {value} }}\n");
+            assert_error(
+                &scene_with_viewport(&max),
+                "max must be two finite numbers, such as [0.5, 1.0]",
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_max_must_be_above_min_on_both_axes() {
+        for corners in [
+            "min = [1.0, -1.0], max = [1.0, 1.0]",
+            "min = [-1.0, 1.0], max = [1.0, 1.0]",
+            "min = [2.0, -1.0], max = [1.0, 1.0]",
+            "min = [-1.0, 2.0], max = [1.0, 1.0]",
+        ] {
+            assert_error(
+                &scene_with_viewport(&format!("viewport = {{ {corners} }}\n")),
+                "viewport max must be greater than min on both axes",
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_span_must_be_finite() {
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1e308, -1.0], max = [1e308, 1.0] }\n"),
+            "viewport max - min must be finite on both axes",
+        );
     }
 
     #[test]
@@ -512,6 +735,7 @@ mod tests {
                 "arrow_shaft_width_mm",
                 "arrow_head_length_mm",
                 "arrow_head_width_mm",
+                "trail_width_mm",
             ] {
                 let viewer = edit_key(VIEWER, key, Some(&format!("{key} = {value}")));
                 assert_error(
@@ -520,6 +744,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gravity_is_newtonian_or_general_relativity() {
+        let body = body_with("mass = 1");
+        let scene = |value: &str| {
+            let physics = edit_key(PHYSICS, "gravity", Some(&format!("gravity = {value}")));
+            format!("{body}{physics}{CLI}{VIEWER}")
+        };
+        for (value, expected) in [
+            ("\"newtonian\"", Gravity::Newtonian),
+            ("\"general-relativity\"", Gravity::GeneralRelativity),
+        ] {
+            let physics = parse(&scene(value)).expect("valid").physics;
+            assert_eq!(physics.gravity, expected);
+        }
+        assert_error(
+            &scene("\"einstein\""),
+            "`newtonian` or `general-relativity`",
+        );
     }
 
     #[test]
@@ -535,6 +779,23 @@ mod tests {
             assert_eq!(physics.softening_length, expected);
         }
         for value in ["-0.1", "inf", "nan"] {
+            assert_error(&scene(value), "a finite number, zero or above");
+        }
+    }
+
+    #[test]
+    fn trail_seconds_may_be_zero_but_not_negative() {
+        let body = body_with("mass = 1");
+        let scene = |value: &str| {
+            let line = format!("trail_seconds = {value}");
+            let viewer = edit_key(VIEWER, "trail_seconds", Some(&line));
+            format!("{body}{PHYSICS}{CLI}{viewer}")
+        };
+        for value in ["0", "0.0", "5000"] {
+            let viewer = parse(&scene(value)).expect("valid").viewer;
+            assert_eq!(viewer.trail_seconds, value.parse::<f64>().unwrap());
+        }
+        for value in ["-1.0", "inf", "nan"] {
             assert_error(&scene(value), "a finite number, zero or above");
         }
     }

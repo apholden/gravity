@@ -2,11 +2,13 @@
 //!
 //! Each redraw advances the simulation by the real time since the previous frame, scaled by the
 //! scene's `time_scale`, with one fourth-order Runge-Kutta step. The bodies are drawn as dots of
-//! the scene's `dot_diameter_mm`, each with a velocity arrow. The viewport is fitted to where the
-//! bodies start, so the view does not follow them.
+//! the scene's `dot_diameter_mm`, each with a velocity arrow and a trail that fades behind it. The
+//! viewport is the scene's `viewport` region when it has one, and otherwise is fitted to where the
+//! bodies start. Either way the view does not follow the bodies.
 
 mod renderer;
 mod scene;
+mod trails;
 mod viewport;
 
 use std::error::Error;
@@ -18,6 +20,7 @@ use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
 use gravity::scene_file::{self, PhysicsSettings, Scene, ViewerSettings};
 use renderer::Renderer;
+use trails::Trails;
 use viewport::Viewport;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -135,10 +138,13 @@ struct App {
     physics: PhysicsSettings,
     /// The settings of the viewer, from the scene file's `[viewer]` table.
     settings: ViewerSettings,
-    /// The bodies' starting state. The viewport is fitted to it and never moves.
+    /// The bodies' starting state. Without a `viewport` setting, the viewport is fitted to it. The
+    /// viewport never follows the bodies.
     initial: Vec<Entity>,
     /// The bodies as they are now.
     entities: Vec<Entity>,
+    /// The recent positions of the bodies, for their trails.
+    trails: Trails,
     /// The bodies' sRGB colours, in the same order.
     colors: Vec<[u8; 3]>,
     dpi: Option<f64>,
@@ -164,6 +170,7 @@ impl App {
             .unzip();
         Self {
             physics: scene.physics,
+            trails: Trails::new(scene.viewer.trail_seconds),
             settings: scene.viewer,
             initial,
             entities: Vec::new(),
@@ -185,18 +192,18 @@ impl App {
         event_loop.exit();
     }
 
-    /// Fits the viewport to the initial bodies and the current window size, and tells the renderer
-    /// that its swapchain must be rebuilt.
+    /// Sets the viewport to the scene's `viewport` region, or else fits it to the initial bodies,
+    /// for the current window size, and tells the renderer that its swapchain must be rebuilt.
     fn refit(&mut self) {
         let Some(window) = &self.window else {
             return;
         };
         let size = window.inner_size();
-        self.viewport = Some(Viewport::fit(
-            &self.initial,
-            f64::from(size.width),
-            f64::from(size.height),
-        ));
+        let (width, height) = (f64::from(size.width), f64::from(size.height));
+        self.viewport = Some(match &self.settings.viewport {
+            Some(bounds) => Viewport::show(bounds, width, height),
+            None => Viewport::fit(&self.initial, width, height),
+        });
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.resize();
         }
@@ -224,7 +231,13 @@ impl App {
             self.settings.time_scale,
             self.settings.max_frame_seconds,
         ) {
-            rk4_step(&mut self.entities, dt, self.physics.softening_length);
+            rk4_step(
+                &mut self.entities,
+                dt,
+                self.physics.gravity,
+                self.physics.softening_length,
+            );
+            self.trails.advance(dt, &self.entities);
         }
         self.last_frame = Some(now);
 
@@ -235,6 +248,7 @@ impl App {
         let vertices = scene::build(
             &self.entities,
             &self.colors,
+            &self.trails,
             viewport,
             &self.settings,
             self.pixels_per_mm,
@@ -262,6 +276,7 @@ impl ApplicationHandler for App {
         };
         self.pixels_per_mm = pixels_per_mm(window.scale_factor(), self.dpi);
         self.entities = self.initial.clone();
+        self.trails.start(&self.entities);
         let clear_color = scene::linear_rgb(self.settings.background);
         match Renderer::new(Arc::clone(&window), clear_color) {
             Ok(renderer) => self.renderer = Some(renderer),
@@ -409,6 +424,9 @@ mod tests {
             arrow_shaft_width_mm: 0.3,
             arrow_head_length_mm: 1.5,
             arrow_head_width_mm: 1.2,
+            trail_seconds: 30_000.0,
+            trail_width_mm: 0.5,
+            viewport: None,
         }
     }
 
