@@ -1,8 +1,18 @@
-//! Reading the initial bodies from a TOML scene file.
+//! Reading a scene from a TOML scene file: the settings of each program, and the initial bodies.
 //!
-//! A scene file has one `[[body]]` table per body, and every key is required:
+//! A scene file has one `[cli]` table for the `gravity` binary, one `[viewer]` table for the Vulkan
+//! viewer, and one `[[body]]` table per body. Every key is required, and unknown keys are errors:
 //!
 //! ```toml
+//! [cli]
+//! total_steps = 100_000        # steps to simulate
+//! steps_per_print = 1_000      # print once every this many steps
+//! time_step = 0.1              # seconds of simulated time per step
+//!
+//! [viewer]
+//! time_scale = 1_500.0         # simulated seconds per real second
+//! # ... the other viewer keys are listed in ViewerSettings
+//!
 //! [[body]]
 //! mass = 1.0              # kilograms, above zero
 //! position = [-0.5, 0.0]  # x and y in metres
@@ -10,6 +20,7 @@
 //! ```
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use serde::de::{Deserializer, Error, Unexpected};
@@ -21,6 +32,68 @@ use crate::entity::Entity;
 /// The scene file that the binaries read when none is given, relative to the working directory.
 pub const DEFAULT_PATH: &str = "scene.toml";
 
+/// A whole scene file: the settings of each program, and the initial bodies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    /// The settings of the `gravity` binary, from the `[cli]` table.
+    pub cli: CliSettings,
+    /// The settings of the Vulkan viewer, from the `[viewer]` table.
+    pub viewer: ViewerSettings,
+    /// The initial bodies, in file order.
+    pub bodies: Vec<Body>,
+}
+
+/// The settings of the `gravity` binary, from the `[cli]` table.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliSettings {
+    /// The number of steps to simulate. A negative number is an error.
+    pub total_steps: usize,
+    /// The state is printed once every this many steps, plus the initial and final states.
+    /// Above zero.
+    pub steps_per_print: NonZeroUsize,
+    /// Seconds of simulated time that each Runge-Kutta step advances. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub time_step: f64,
+}
+
+/// The settings of the Vulkan viewer, from the `[viewer]` table.
+///
+/// Every number here is finite and above zero, except where the field says otherwise.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewerSettings {
+    /// Simulated seconds that pass per real second. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub time_scale: f64,
+    /// The longest real gap between frames that is simulated, in seconds. A longer gap is a
+    /// pause. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub max_frame_seconds: f64,
+    /// The window's initial width and height, in logical pixels. Both above zero.
+    #[serde(deserialize_with = "window_size")]
+    pub window_size: [f64; 2],
+    /// The colour the window is cleared to before the bodies are drawn, as sRGB red, green and
+    /// blue.
+    #[serde(deserialize_with = "color")]
+    pub background: [u8; 3],
+    /// Diameter of a body's dot, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub dot_diameter_mm: f64,
+    /// Simulated seconds that a velocity arrow spans in length. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub arrow_seconds: f64,
+    /// Width of an arrow's shaft, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub arrow_shaft_width_mm: f64,
+    /// Length of an arrow's head, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub arrow_head_length_mm: f64,
+    /// Width of an arrow's head, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub arrow_head_width_mm: f64,
+}
+
 /// A body as a scene file describes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
@@ -30,30 +103,30 @@ pub struct Body {
     pub color: [u8; 3],
 }
 
-/// Reads the bodies in the scene file at `path`, in file order.
+/// Reads the scene in the file at `path`.
 ///
-/// Returns a message that names the file, and the line where the problem is in the text, when the file cannot
-/// be read or is not a valid scene.
-pub fn load(path: impl AsRef<Path>) -> Result<Vec<Body>, String> {
+/// Returns a message that names the file, and the line where the problem is in the text, when the
+/// file cannot be read or is not a valid scene.
+pub fn load(path: impl AsRef<Path>) -> Result<Scene, String> {
     let path = path.as_ref();
     let text = fs::read_to_string(path)
         .map_err(|error| format!("could not read scene file '{}': {error}", path.display()))?;
     parse(&text).map_err(|message| format!("scene file '{}': {message}", path.display()))
 }
 
-/// Parses the text of a scene file into its bodies, in file order.
+/// Parses the text of a scene file.
 ///
 /// Returns a message describing the first problem found. A scene needs at least one body, and no
 /// two bodies may share a position, because the force between them would be undefined.
-pub fn parse(text: &str) -> Result<Vec<Body>, String> {
-    let scene: SceneTable =
+pub fn parse(text: &str) -> Result<Scene, String> {
+    let file: SceneTable =
         toml::from_str(text).map_err(|error| error.to_string().trim_end().to_string())?;
-    if scene.body.is_empty() {
+    if file.body.is_empty() {
         return Err("a scene needs at least one [[body]]".to_string());
     }
 
-    let mut bodies: Vec<Body> = Vec::with_capacity(scene.body.len());
-    for table in scene.body {
+    let mut bodies: Vec<Body> = Vec::with_capacity(file.body.len());
+    for table in file.body {
         let start = table.span().start;
         let BodyTable {
             mass,
@@ -71,13 +144,19 @@ pub fn parse(text: &str) -> Result<Vec<Body>, String> {
             color,
         });
     }
-    Ok(bodies)
+    Ok(Scene {
+        cli: file.cli,
+        viewer: file.viewer,
+        bodies,
+    })
 }
 
-/// The whole scene file.
+/// The whole scene file, before the bodies are checked.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SceneTable {
+    cli: CliSettings,
+    viewer: ViewerSettings,
     body: Vec<Spanned<BodyTable>>,
 }
 
@@ -85,7 +164,7 @@ struct SceneTable {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BodyTable {
-    #[serde(deserialize_with = "mass")]
+    #[serde(deserialize_with = "positive")]
     mass: f64,
     #[serde(deserialize_with = "position")]
     position: [f64; 2],
@@ -93,15 +172,16 @@ struct BodyTable {
     color: [u8; 3],
 }
 
-/// Reads a mass, which must be finite and above zero because the physics divides by it.
-fn mass<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let mass = f64::deserialize(deserializer)?;
-    if mass.is_finite() && mass > 0.0 {
-        Ok(mass)
+/// Reads a number that must be finite and above zero, such as a mass or a time step: the physics
+/// divides by some of them, and a window or a dot of zero size cannot be drawn.
+fn positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.is_finite() && number > 0.0 {
+        Ok(number)
     } else {
         Err(D::Error::invalid_value(
-            Unexpected::Float(mass),
-            &"a finite mass above zero",
+            Unexpected::Float(number),
+            &"a finite number above zero",
         ))
     }
 }
@@ -115,6 +195,24 @@ fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::E
         [x, y] if x.is_finite() && y.is_finite() => Ok([x, y]),
         _ => Err(D::Error::custom(
             "position must be two finite numbers, such as [0.5, 1.0]",
+        )),
+    }
+}
+
+/// Reads a window size, which must be exactly two finite numbers above zero: width, then
+/// height.
+///
+/// It reads a `Vec` first, for the same reason as [`position`].
+fn window_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    let numbers = Vec::<f64>::deserialize(deserializer)?;
+    match numbers[..] {
+        [width, height]
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
+        {
+            Ok([width, height])
+        }
+        _ => Err(D::Error::custom(
+            "window_size must be two finite numbers above zero, such as [1280.0, 720.0]",
         )),
     }
 }
@@ -150,18 +248,86 @@ mod tests {
         );
     }
 
+    /// A valid `[cli]` section, with every key.
+    const CLI: &str = "[cli]\ntotal_steps = 100\nsteps_per_print = 10\ntime_step = 0.1\n";
+
+    /// A valid `[viewer]` section, with every key.
+    const VIEWER: &str = "[viewer]\n\
+        time_scale = 1.0\n\
+        max_frame_seconds = 1.0\n\
+        window_size = [1280.0, 720.0]\n\
+        background = \"#191921\"\n\
+        dot_diameter_mm = 4.0\n\
+        arrow_seconds = 20000.0\n\
+        arrow_shaft_width_mm = 0.3\n\
+        arrow_head_length_mm = 1.5\n\
+        arrow_head_width_mm = 1.2\n";
+
+    /// Non-positive and non-finite numbers, each of which must be rejected.
+    const NOT_POSITIVE_OR_FINITE: [&str; 4] = ["0", "-1.0", "inf", "nan"];
+
+    /// The keys of a section's text, in order.
+    fn keys_of(section: &str) -> Vec<&str> {
+        section.lines().filter_map(key_of).collect()
+    }
+
+    /// The key on a `key = value` line.
+    fn key_of(line: &str) -> Option<&str> {
+        line.split_once(" =").map(|(key, _)| key)
+    }
+
+    /// `section` with each line for `key` replaced by `new_line`, or removed when it is `None`.
+    fn edit_key(section: &str, key: &str, new_line: Option<&str>) -> String {
+        section
+            .lines()
+            .filter_map(|line| match (key_of(line) == Some(key), new_line) {
+                (true, Some(new)) => Some(format!("{new}\n")),
+                (true, None) => None,
+                (false, _) => Some(format!("{line}\n")),
+            })
+            .collect()
+    }
+
+    /// A scene with the given body text and the valid `[cli]` and `[viewer]` sections after it.
+    fn scene_with(body: &str) -> String {
+        format!("{body}{CLI}{VIEWER}")
+    }
+
     #[test]
-    fn default_scene_has_the_three_bodies() {
+    fn default_scene_has_the_settings_and_three_bodies() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_PATH);
 
-        let bodies = load(path).expect("the default scene is valid");
+        let scene = load(path).expect("the default scene is valid");
+
+        assert_eq!(
+            scene.cli,
+            CliSettings {
+                total_steps: 100_000,
+                steps_per_print: NonZeroUsize::new(1_000).expect("above zero"),
+                time_step: 0.1,
+            }
+        );
+        assert_eq!(
+            scene.viewer,
+            ViewerSettings {
+                time_scale: 1_500.0,
+                max_frame_seconds: 1.0,
+                window_size: [1280.0, 720.0],
+                background: [0x19, 0x19, 0x21],
+                dot_diameter_mm: 4.0,
+                arrow_seconds: 20_000.0,
+                arrow_shaft_width_mm: 0.3,
+                arrow_head_length_mm: 1.5,
+                arrow_head_width_mm: 1.2,
+            }
+        );
 
         let body = |mass, x, y, color| Body {
             entity: Entity::new(mass, x, y),
             color,
         };
         assert_eq!(
-            bodies,
+            scene.bodies,
             [
                 body(1.0, -0.5, 0.0, [0xE6, 0x9F, 0x00]),
                 body(1.0, 0.5, 0.0, [0x56, 0xB4, 0xE9]),
@@ -190,8 +356,8 @@ mod tests {
 
     #[test]
     fn integers_and_multi_line_arrays_are_accepted() {
-        let text = body_with("position = [\n  1, # x\n  -2.5e-1,\n]");
-        let bodies = parse(&text).expect("valid");
+        let text = scene_with(&body_with("position = [\n  1, # x\n  -2.5e-1,\n]"));
+        let bodies = parse(&text).expect("valid").bodies;
 
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0].entity, Entity::new(1.0, 1.0, -0.25));
@@ -199,8 +365,18 @@ mod tests {
 
     #[test]
     fn scene_needs_a_body() {
-        assert_error("", "missing field `body`");
-        assert_error("body = []", "at least one [[body]]");
+        assert_error(&scene_with(""), "missing field `body`");
+        assert_error(
+            &format!("body = []\n{CLI}{VIEWER}"),
+            "at least one [[body]]",
+        );
+    }
+
+    #[test]
+    fn every_section_is_required() {
+        let body = body_with("mass = 1");
+        assert_error(&format!("{body}{VIEWER}"), "missing field `cli`");
+        assert_error(&format!("{body}{CLI}"), "missing field `viewer`");
     }
 
     #[test]
@@ -212,44 +388,145 @@ mod tests {
                 .filter(|line| !line.starts_with(key))
                 .map(|line| format!("{line}\n"))
                 .collect();
-            assert_error(&without, &format!("missing field `{key}`"));
+            assert_error(&scene_with(&without), &format!("missing field `{key}`"));
+        }
+    }
+
+    #[test]
+    fn every_key_in_each_section_is_required() {
+        let body = body_with("mass = 1");
+        for key in keys_of(CLI) {
+            let cli = edit_key(CLI, key, None);
+            assert_error(
+                &format!("{body}{cli}{VIEWER}"),
+                &format!("missing field `{key}`"),
+            );
+        }
+        for key in keys_of(VIEWER) {
+            let viewer = edit_key(VIEWER, key, None);
+            assert_error(
+                &format!("{body}{CLI}{viewer}"),
+                &format!("missing field `{key}`"),
+            );
         }
     }
 
     #[test]
     fn unknown_keys_are_errors_with_a_line_number() {
-        let text = body_with("mass = 1") + "speed = 3\n";
+        let text = scene_with(&(body_with("mass = 1") + "speed = 3\n"));
         assert_error(&text, "unknown field `speed`");
         assert_error(&text, "line 5");
         assert_error("[[planet]]", "unknown field `planet`");
     }
 
     #[test]
-    fn mass_must_be_finite_and_positive() {
-        for value in ["0", "-1.0", "inf", "nan"] {
-            let text = body_with(&format!("mass = {value}"));
-            assert_error(&text, "a finite mass above zero");
-            assert_error(&text, "line 2");
-        }
-        assert_error(&body_with("mass = \"1\""), "invalid type");
+    fn unknown_keys_in_each_section_are_errors() {
+        let body = body_with("mass = 1");
+        assert_error(
+            &format!("{body}{CLI}speed = 3\n{VIEWER}"),
+            "unknown field `speed`",
+        );
+        assert_error(
+            &format!("{body}{CLI}{VIEWER}speed = 3\n"),
+            "unknown field `speed`",
+        );
     }
 
     #[test]
-    fn position_must_be_two_finite_numbers() {
-        for value in ["[]", "[1]", "[1, 2, 3]", "[0, nan]", "[inf, 0]"] {
-            let text = body_with(&format!("position = {value}"));
-            assert_error(&text, "two finite numbers");
+    fn mass_must_be_finite_and_positive() {
+        for value in NOT_POSITIVE_OR_FINITE {
+            let text = scene_with(&body_with(&format!("mass = {value}")));
+            assert_error(&text, "a finite number above zero");
+            assert_error(&text, "line 2");
         }
-        assert_error(&body_with("position = 1"), "invalid type");
+        assert_error(&scene_with(&body_with("mass = \"1\"")), "invalid type");
+    }
+
+    #[test]
+    fn f64_settings_must_be_finite_and_positive() {
+        let body = body_with("mass = 1");
+        for value in NOT_POSITIVE_OR_FINITE {
+            let cli = edit_key(CLI, "time_step", Some(&format!("time_step = {value}")));
+            assert_error(
+                &format!("{body}{cli}{VIEWER}"),
+                "a finite number above zero",
+            );
+
+            for key in [
+                "time_scale",
+                "max_frame_seconds",
+                "dot_diameter_mm",
+                "arrow_seconds",
+                "arrow_shaft_width_mm",
+                "arrow_head_length_mm",
+                "arrow_head_width_mm",
+            ] {
+                let viewer = edit_key(VIEWER, key, Some(&format!("{key} = {value}")));
+                assert_error(
+                    &format!("{body}{CLI}{viewer}"),
+                    "a finite number above zero",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn steps_per_print_must_be_above_zero() {
+        let body = body_with("mass = 1");
+        let cli = edit_key(CLI, "steps_per_print", Some("steps_per_print = 0"));
+        assert_error(&format!("{body}{cli}{VIEWER}"), "nonzero");
+    }
+
+    #[test]
+    fn total_steps_must_not_be_negative() {
+        let body = body_with("mass = 1");
+        let cli = edit_key(CLI, "total_steps", Some("total_steps = -1"));
+        assert_error(&format!("{body}{cli}{VIEWER}"), "-1");
+    }
+
+    #[test]
+    fn window_size_needs_exactly_two_positive_finite_numbers() {
+        let body = body_with("mass = 1");
+        for value in [
+            "[]",
+            "[1280.0]",
+            "[1280.0, 720.0, 1.0]",
+            "[0, 720.0]",
+            "[-1.0, 720.0]",
+            "[inf, 720.0]",
+            "[1280.0, nan]",
+        ] {
+            let viewer = edit_key(
+                VIEWER,
+                "window_size",
+                Some(&format!("window_size = {value}")),
+            );
+            assert_error(
+                &format!("{body}{CLI}{viewer}"),
+                "two finite numbers above zero",
+            );
+        }
+        let viewer = edit_key(VIEWER, "window_size", Some("window_size = 1280"));
+        assert_error(&format!("{body}{CLI}{viewer}"), "invalid type");
+    }
+
+    #[test]
+    fn background_is_a_hex_color() {
+        let body = body_with("mass = 1");
+        let viewer = edit_key(VIEWER, "background", Some("background = \"#FFF\""));
+        assert_error(&format!("{body}{CLI}{viewer}"), "#RRGGBB");
     }
 
     #[test]
     fn color_is_six_hex_digits_in_either_case() {
-        let bodies = parse(&body_with("color = \"#a0B1c2\"")).expect("valid");
+        let bodies = parse(&scene_with(&body_with("color = \"#a0B1c2\"")))
+            .expect("valid")
+            .bodies;
         assert_eq!(bodies[0].color, [0xA0, 0xB1, 0xC2]);
 
         for value in ["E69F00", "#FFF", "#GG0000", "#+12345"] {
-            assert_error(&body_with(&format!("color = \"{value}\"")), "#RRGGBB");
+            let text = scene_with(&body_with(&format!("color = \"{value}\"")));
+            assert_error(&text, "#RRGGBB");
         }
     }
 
@@ -257,6 +534,9 @@ mod tests {
     fn bodies_may_not_share_a_position() {
         let body = "[[body]]\nmass = 1\nposition = [0.0, 1]\ncolor = \"#000000\"\n";
         let same = body.replace("0.0", "-0.0");
-        assert_error(&format!("{body}{same}"), "line 5: another body");
+        assert_error(
+            &scene_with(&format!("{body}{same}")),
+            "line 5: another body",
+        );
     }
 }

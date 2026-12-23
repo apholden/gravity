@@ -5,12 +5,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use gravity::format::EntityList;
-use gravity::scene_file;
+use gravity::scene_file::{self, CliSettings};
 use gravity::simulation::Simulation;
-
-const TOTAL_STEPS: usize = 100_000;
-const STEPS_PER_PRINT: usize = TOTAL_STEPS / 100;
-const TIME_STEP: f64 = 0.1;
 
 const USAGE: &str = "Usage: gravity [scene.toml]";
 
@@ -24,15 +20,17 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let entities = match scene_file::load(path) {
-        Ok(bodies) => bodies.into_iter().map(|body| body.entity).collect(),
+    let scene = match scene_file::load(path) {
+        Ok(scene) => scene,
         Err(message) => {
             eprintln!("gravity: {message}");
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
         }
     };
-    match run(Simulation::new(entities, TIME_STEP)) {
+    let cli = scene.cli;
+    let entities = scene.bodies.into_iter().map(|body| body.entity).collect();
+    match run(Simulation::new(entities, cli.time_step), &cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("gravity: could not write the output: {error}");
@@ -41,16 +39,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs `simulation` for [`TOTAL_STEPS`], printing its state as it goes.
-fn run(mut simulation: Simulation) -> io::Result<()> {
+/// Runs `simulation` for `settings.total_steps`, printing its state as it goes.
+fn run(mut simulation: Simulation, settings: &CliSettings) -> io::Result<()> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
     writeln!(out, "{}", EntityList(simulation.entities()))?;
 
-    for step in 0..TOTAL_STEPS {
+    for step in 0..settings.total_steps {
         simulation.step();
-        if step % STEPS_PER_PRINT == 0 {
+        if step % settings.steps_per_print.get() == 0 {
             writeln!(out, "{}", EntityList(simulation.entities()))?;
         }
     }

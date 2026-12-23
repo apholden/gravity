@@ -33,9 +33,6 @@ const API_VERSION: u32 = vk::API_VERSION_1_2;
 /// The number of frames the CPU may prepare while the GPU is still drawing earlier ones.
 const MAX_FRAMES_IN_FLIGHT: usize = 2;
 
-/// The colour the window is cleared to before the bodies are drawn: near black, in linear RGB.
-const CLEAR_COLOR: [f32; 4] = [0.01, 0.01, 0.015, 1.0];
-
 /// The compiled rust-gpu shader module, with the entry points `main_vs` and `main_fs`.
 const SHADER_SPV: &[u8] = include_bytes!("shader.spv");
 
@@ -121,6 +118,9 @@ pub struct Renderer {
     present_queue: vk::Queue,
     surface_format: vk::SurfaceFormatKHR,
     samples: vk::SampleCountFlags,
+    /// The colour the window is cleared to before the bodies are drawn, in linear RGB. The alpha
+    /// is always 1.
+    clear_color: [f32; 3],
     swapchain: vk::SwapchainKHR,
     extent: vk::Extent2D,
     views: Vec<vk::ImageView>,
@@ -147,13 +147,14 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Creates a renderer that draws into `window`.
+    /// Creates a renderer that draws into `window`, clearing it to `clear_color` (linear RGB) before
+    /// each frame.
     ///
     /// This loads the Vulkan library at run time, creates an instance and a surface for the window,
     /// picks a device, and builds the swapchain and pipeline. It fails with a message, rather than
     /// panicking, when there is no Vulkan library or no suitable device. If it fails part way, the
     /// objects created so far are not freed, because the caller is expected to exit.
-    pub fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(window: Arc<Window>, clear_color: [f32; 3]) -> Result<Self, Box<dyn Error>> {
         let display = window.display_handle()?.as_raw();
         let window_handle = window.window_handle()?.as_raw();
 
@@ -214,6 +215,7 @@ impl Renderer {
             present_queue,
             surface_format,
             samples,
+            clear_color,
             swapchain: vk::SwapchainKHR::null(),
             extent: vk::Extent2D::default(),
             views: Vec::new(),
@@ -439,7 +441,12 @@ impl Renderer {
         };
         let clear_values = [vk::ClearValue {
             color: vk::ClearColorValue {
-                float32: CLEAR_COLOR,
+                float32: [
+                    self.clear_color[0],
+                    self.clear_color[1],
+                    self.clear_color[2],
+                    1.0,
+                ],
             },
         }];
         let pass = vk::RenderPassBeginInfo::default()

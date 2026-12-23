@@ -1,6 +1,6 @@
 # gravity
 
-Simulates the bodies in a TOML scene file (three by default) under mutual Newtonian gravity in 2D. It prints their state every 1,000 of 100,000 steps of 0.1 s, integrated with 4th-order Runge-Kutta.
+Simulates the bodies in a TOML scene file (three by default) under mutual Newtonian gravity in 2D, integrated with 4th-order Runge-Kutta. The default scene prints their state every 1,000 of 100,000 steps of 0.1 s; these values are settings in its `[cli]` section, as the viewer's are in `[viewer]`.
 
 ## Commands
 
@@ -14,7 +14,7 @@ Simulates the bodies in a TOML scene file (three by default) under mutual Newton
 ## Layout
 
 - `src/`: library modules and the thin binary. See `src/CLAUDE.md`.
-- `scene.toml`: the default scene, which both binaries read from the working directory at run time.
+- `scene.toml`: the default scene and its settings, which both binaries read from the working directory at run time.
 - `viewer/`: the `gravity-viewer` workspace member, a window that draws the bodies with Vulkan. See `viewer/CLAUDE.md`.
 - `.github/workflows/ci.yml`: runs the formatting check, clippy and the unit tests on every pull request.
 - `.vscode/`: build, test and debug configuration. See `.vscode/CLAUDE.md`.
@@ -22,4 +22,5 @@ Simulates the bodies in a TOML scene file (three by default) under mutual Newton
 ## Key facts
 
 - Any package may use crates. Prefer an established library over rewriting what it does.
+- The settings live only in the scene file: `[cli]` for `gravity` and `[viewer]` for `gravity-viewer`. The code has no defaults for them, and both programs require every key. Change `scene.toml`, not the code.
 - The root `Cargo.toml` is the workspace, and the root package stays the default member.
