@@ -309,7 +309,7 @@ mod tests {
 
         assert_eq!(vertices.len(), DOT_VERTEX_COUNT);
         let expected_radius = 2.0 * PIXELS_PER_MM;
-        for triangle in vertices.chunks_exact(3) {
+        for triangle in vertices.as_chunks::<3>().0 {
             // Each triangle is (centre, rim, rim).
             assert_close(distance(to_px(triangle[0].position), centre), 0.0, 1e-3);
             for rim in &triangle[1..] {
