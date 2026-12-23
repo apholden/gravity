@@ -1,0 +1,75 @@
+# The scene that the binaries simulate: the settings of each program, then the initial state of the
+# three-body system.
+#
+# The bodies start at rest, placed asymmetrically, so that the system gains angular momentum as it
+# evolves.
+
+# Settings for the `gravity` binary, which prints the state of the bodies.
+
+[cli]
+# The number of steps to simulate.
+total_steps = 100_000
+# The state is printed once every this many steps, plus the initial and final states.
+# Above zero.
+steps_per_print = 1_000
+# Seconds of simulated time that each Runge-Kutta step advances. Above zero.
+time_step = 0.1
+
+# Settings for the `gravity-viewer` window, which draws the bodies with Vulkan.
+
+[viewer]
+# Simulated seconds that pass per real second.
+#
+# In the default scene, two of the bodies pass close to each other at about 77,000 simulated
+# seconds, and the first body leaves the fixed view at about 125,000. At 1,500 that is about 51 and
+# 83 real seconds, slow enough to follow and fast enough to see the bodies move from the start.
+time_scale = 1_500.0
+# The longest real gap between frames that is simulated, in seconds.
+#
+# A longer gap is a pause, not a frame. Some platforms, such as Wayland, block presentation while
+# the window is hidden without reporting an occlusion. Stepping over such a gap would be one huge
+# step, so the clock restarts instead.
+max_frame_seconds = 1.0
+# The window's initial width and height, in logical pixels.
+window_size = [1280.0, 720.0]
+# The colour the window is cleared to before the bodies are drawn: near black, in sRGB.
+background = "#191921"
+# Diameter of a body's dot, in millimetres.
+dot_diameter_mm = 4.0
+# Simulated seconds that a velocity arrow spans in length.
+#
+# An arrow's tip is where its body would be after this many simulated seconds at its present
+# velocity. At the viewer's time scale of 1,500 simulated seconds per real second, that is about
+# 13 real seconds.
+arrow_seconds = 20_000.0
+# Width of an arrow's shaft, in millimetres.
+arrow_shaft_width_mm = 0.3
+# Length of an arrow's head, in millimetres.
+arrow_head_length_mm = 1.5
+# Width of an arrow's head, in millimetres.
+arrow_head_width_mm = 1.2
+
+# Each [[body]] needs:
+#   mass:     kilograms, above zero
+#   position: [x, y] in metres
+#   color:    "#RRGGBB" in sRGB, used by the viewer
+#
+# The colors are colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito
+# orange, sky blue and bluish green.
+#
+# The bodies are printed and drawn in the order given here.
+
+[[body]]
+mass = 1.0
+position = [-0.5, 0.0]
+color = "#E69F00" # orange
+
+[[body]]
+mass = 1.0
+position = [0.5, 0.0]
+color = "#56B4E9" # sky blue
+
+[[body]]
+mass = 2.0
+position = [0.5, 1.0]
+color = "#009E73" # bluish green

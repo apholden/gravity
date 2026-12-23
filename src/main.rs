@@ -1,25 +1,54 @@
-//! Simulates three bodies under mutual gravity and prints their state as the simulation runs.
+//! Simulates the bodies in a scene file under mutual gravity and prints their state as the
+//! simulation runs.
 
 use std::io::{self, Write};
+use std::process::ExitCode;
 
 use gravity::format::EntityList;
-use gravity::simulation::{three_bodies, Simulation};
+use gravity::scene_file::{self, CliSettings};
+use gravity::simulation::Simulation;
 
-const TOTAL_STEPS: usize = 100_000;
-const STEPS_PER_PRINT: usize = TOTAL_STEPS / 100;
-const TIME_STEP: f64 = 0.1;
+const USAGE: &str = "Usage: gravity [scene.toml]";
 
-fn main() -> io::Result<()> {
-    let mut simulation = Simulation::new(three_bodies(), TIME_STEP);
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let path = args
+        .next()
+        .unwrap_or_else(|| scene_file::DEFAULT_PATH.into());
+    if args.next().is_some() || path.to_string_lossy().starts_with('-') {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
 
+    let scene = match scene_file::load(path) {
+        Ok(scene) => scene,
+        Err(message) => {
+            eprintln!("gravity: {message}");
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cli = scene.cli;
+    let entities = scene.bodies.into_iter().map(|body| body.entity).collect();
+    match run(Simulation::new(entities, cli.time_step), &cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("gravity: could not write the output: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs `simulation` for `settings.total_steps`, printing its state as it goes.
+fn run(mut simulation: Simulation, settings: &CliSettings) -> io::Result<()> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
     writeln!(out, "{}", EntityList(simulation.entities()))?;
 
-    for step in 0..TOTAL_STEPS {
+    for step in 0..settings.total_steps {
         simulation.step();
-        if step % STEPS_PER_PRINT == 0 {
+        if step % settings.steps_per_print == 0 {
             writeln!(out, "{}", EntityList(simulation.entities()))?;
         }
     }

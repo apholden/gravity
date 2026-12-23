@@ -1,41 +1,17 @@
 //! Builds the triangles that draw the bodies: a dot for each body and an arrow for its velocity.
 
 use gravity::entity::Entity;
+use gravity::scene_file::ViewerSettings;
 
 use crate::viewport::Viewport;
 
-/// Diameter of a body's dot, in millimetres.
-const DOT_DIAMETER_MM: f64 = 4.0;
 /// Number of triangles that make up a dot's rim.
 const DOT_SEGMENTS: usize = 48;
-/// Simulated seconds that a velocity arrow spans in length.
-///
-/// An arrow's tip is where its body would be after this many simulated seconds at its present
-/// velocity. At the viewer's time scale of 1,500 simulated seconds per real second, that is about
-/// 13 real seconds.
-pub const ARROW_SECONDS: f64 = 20_000.0;
-/// Width of an arrow's shaft, in millimetres.
-const SHAFT_WIDTH_MM: f64 = 0.3;
-/// Length of an arrow's head, in millimetres.
-const HEAD_LENGTH_MM: f64 = 1.5;
-/// Width of an arrow's head, in millimetres.
-const HEAD_WIDTH_MM: f64 = 1.2;
 
 /// Triangle vertices in one dot: a fan of [`DOT_SEGMENTS`] triangles.
 const DOT_VERTEX_COUNT: usize = 3 * DOT_SEGMENTS;
 /// Triangle vertices in a full arrow: two shaft triangles and one head triangle.
 const ARROW_VERTEX_COUNT: usize = 9;
-
-/// Colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito orange, sky
-/// blue and bluish green.
-const PALETTE_SRGB: [[u8; 3]; 3] = [[0xE6, 0x9F, 0x00], [0x56, 0xB4, 0xE9], [0x00, 0x9E, 0x73]];
-
-/// Hue step between generated colours, in degrees. The golden angle spreads hues evenly.
-const GOLDEN_ANGLE_DEG: f64 = 137.507_764_050_037_85;
-/// Saturation of generated colours.
-const GENERATED_SATURATION: f64 = 0.7;
-/// Value (brightness) of generated colours.
-const GENERATED_VALUE: f64 = 1.0;
 
 /// A coloured vertex in Vulkan normalised device coordinates.
 #[repr(C)]
@@ -56,40 +32,9 @@ fn srgb_to_linear(c: f64) -> f64 {
     }
 }
 
-/// Converts a hue in degrees, with the given saturation and value, to sRGB in `0..=1`.
-fn hsv_to_srgb(hue_deg: f64, saturation: f64, value: f64) -> [f64; 3] {
-    let h = hue_deg.rem_euclid(360.0) / 60.0;
-    let chroma = value * saturation;
-    let x = chroma * (1.0 - ((h % 2.0) - 1.0).abs());
-    let m = value - chroma;
-    let (r, g, b) = match h as u32 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
-    };
-    [r + m, g + m, b + m]
-}
-
-/// Returns the linear RGB colour of the body at `index`.
-///
-/// The first bodies take the palette. Later bodies take hues spaced by the golden angle, so no
-/// two bodies share a colour.
-pub fn body_color(index: usize) -> [f32; 3] {
-    let srgb = match PALETTE_SRGB.get(index) {
-        Some(&[r, g, b]) => [r, g, b].map(|c| f64::from(c) / 255.0),
-        None => {
-            let generated = (index - PALETTE_SRGB.len()) as f64;
-            hsv_to_srgb(
-                generated * GOLDEN_ANGLE_DEG,
-                GENERATED_SATURATION,
-                GENERATED_VALUE,
-            )
-        }
-    };
-    srgb.map(|c| srgb_to_linear(c) as f32)
+/// Converts an sRGB colour, as a scene file gives it, to linear RGB.
+pub fn linear_rgb(srgb: [u8; 3]) -> [f32; 3] {
+    srgb.map(|c| srgb_to_linear(f64::from(c) / 255.0) as f32)
 }
 
 /// Appends one triangle to `out`, given its corners in pixels.
@@ -127,21 +72,27 @@ fn push_dot(
     }
 }
 
+/// The radius of a body's dot, in pixels.
+fn dot_radius(settings: &ViewerSettings, pixels_per_mm: f64) -> f64 {
+    settings.dot_diameter_mm / 2.0 * pixels_per_mm
+}
+
 /// Appends a velocity arrow for one body to `out`.
 ///
 /// The arrow starts on the rim of the dot at `centre` and points along the velocity in pixel
-/// space, which flips y. Its length to the tip is the speed times [`ARROW_SECONDS`] times the
-/// viewport scale. An arrow shorter than its head has the head scaled down and no shaft. A
-/// zero or non-finite velocity draws nothing.
+/// space, which flips y. Its length to the tip is the speed times
+/// [`ViewerSettings::arrow_seconds`] times the viewport scale. An arrow shorter than its head has
+/// the head scaled down and no shaft. A zero or non-finite velocity draws nothing.
 fn push_arrow(
     out: &mut Vec<Vertex>,
     viewport: &Viewport,
     centre: (f64, f64),
-    rim_radius: f64,
     body: &Entity,
     pixels_per_mm: f64,
     color: [f32; 3],
+    settings: &ViewerSettings,
 ) {
+    let rim_radius = dot_radius(settings, pixels_per_mm);
     if !(body.v_x.is_finite() && body.v_y.is_finite()) {
         return;
     }
@@ -149,7 +100,7 @@ fn push_arrow(
     if speed == 0.0 {
         return;
     }
-    let length = speed * ARROW_SECONDS * viewport.scale();
+    let length = speed * settings.arrow_seconds * viewport.scale();
     if !(length.is_finite() && length > 0.0) {
         return;
     }
@@ -160,9 +111,9 @@ fn push_arrow(
     let start = (centre.0 + dir.0 * rim_radius, centre.1 + dir.1 * rim_radius);
     let tip = (start.0 + dir.0 * length, start.1 + dir.1 * length);
 
-    let head_length = HEAD_LENGTH_MM * pixels_per_mm;
-    let head_half_width = HEAD_WIDTH_MM / 2.0 * pixels_per_mm;
-    let shaft_half_width = SHAFT_WIDTH_MM / 2.0 * pixels_per_mm;
+    let head_length = settings.arrow_head_length_mm * pixels_per_mm;
+    let head_half_width = settings.arrow_head_width_mm / 2.0 * pixels_per_mm;
+    let shaft_half_width = settings.arrow_shaft_width_mm / 2.0 * pixels_per_mm;
 
     let offset = |p: (f64, f64), along: f64, across: f64| {
         (
@@ -225,33 +176,46 @@ fn push_arrow(
 /// Builds the triangle list that draws `entities` in `viewport`.
 ///
 /// Every body's dot comes first, then every arrow, so no dot hides an arrow. Each body has a
-/// filled circle of 4 mm diameter at `pixels_per_mm` physical pixels per millimetre, and a
-/// velocity arrow in the same colour. Body `i` uses [`body_color`]`(i)`.
+/// filled circle of `settings.dot_diameter_mm` millimetres at `pixels_per_mm` physical pixels per
+/// millimetre, and a velocity arrow in the same colour. Body `i` uses the sRGB colour
+/// `colors[i]`.
 ///
 /// # Panics
 ///
-/// Panics if `pixels_per_mm` is not finite and positive.
-pub fn build(entities: &[Entity], viewport: &Viewport, pixels_per_mm: f64) -> Vec<Vertex> {
+/// Panics if `pixels_per_mm` is not finite and positive, or if `entities` and `colors` have
+/// different lengths.
+pub fn build(
+    entities: &[Entity],
+    colors: &[[u8; 3]],
+    viewport: &Viewport,
+    settings: &ViewerSettings,
+    pixels_per_mm: f64,
+) -> Vec<Vertex> {
+    assert_eq!(
+        entities.len(),
+        colors.len(),
+        "one colour is needed per entity"
+    );
     assert!(
         pixels_per_mm.is_finite() && pixels_per_mm > 0.0,
         "pixels_per_mm must be finite and positive, got {pixels_per_mm}"
     );
-    let dot_radius = DOT_DIAMETER_MM / 2.0 * pixels_per_mm;
+    let dot_radius = dot_radius(settings, pixels_per_mm);
 
     let mut dots = Vec::with_capacity(entities.len() * DOT_VERTEX_COUNT);
     let mut arrows = Vec::with_capacity(entities.len() * ARROW_VERTEX_COUNT);
-    for (i, body) in entities.iter().enumerate() {
-        let color = body_color(i);
+    for (body, &color) in entities.iter().zip(colors) {
+        let color = linear_rgb(color);
         let centre = viewport.to_pixels(body.x, body.y);
         push_dot(&mut dots, viewport, centre, dot_radius, color);
         push_arrow(
             &mut arrows,
             viewport,
             centre,
-            dot_radius,
             body,
             pixels_per_mm,
             color,
+            settings,
         );
     }
 
@@ -300,11 +264,33 @@ mod tests {
         e
     }
 
+    /// The viewer settings for the tests: the values that the default scene file gives.
+    fn settings() -> ViewerSettings {
+        ViewerSettings {
+            time_scale: 1_500.0,
+            max_frame_seconds: 1.0,
+            window_size: [1280.0, 720.0],
+            background: [0x19, 0x19, 0x21],
+            dot_diameter_mm: 4.0,
+            arrow_seconds: 20_000.0,
+            arrow_shaft_width_mm: 0.3,
+            arrow_head_length_mm: 1.5,
+            arrow_head_width_mm: 1.2,
+        }
+    }
+
+    /// Builds the scene with every body in white and the test settings, for tests of the geometry
+    /// alone.
+    fn build_white(entities: &[Entity], viewport: &Viewport, pixels_per_mm: f64) -> Vec<Vertex> {
+        let colors = vec![[0xFF; 3]; entities.len()];
+        build(entities, &colors, viewport, &settings(), pixels_per_mm)
+    }
+
     #[test]
     fn dot_has_exactly_four_millimetre_diameter() {
         let entities = vec![body_at(0.0, 0.0, 0.0, 0.0)];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
         let centre = vp.to_pixels(0.0, 0.0);
 
         assert_eq!(vertices.len(), DOT_VERTEX_COUNT);
@@ -327,7 +313,7 @@ mod tests {
     fn dot_diameter_scales_with_pixels_per_mm() {
         let entities = vec![body_at(0.0, 0.0, 0.0, 0.0)];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &vp, 10.0);
+        let vertices = build_white(&entities, &vp, 10.0);
         let centre = vp.to_pixels(0.0, 0.0);
 
         let rim = to_px(vertices[1].position);
@@ -335,11 +321,27 @@ mod tests {
     }
 
     #[test]
+    fn changed_dot_diameter_changes_the_dot_radius() {
+        let entities = vec![body_at(0.0, 0.0, 0.0, 0.0)];
+        let vp = viewport_for(&entities);
+        let colors = [[0xFF; 3]];
+        let wide = ViewerSettings {
+            dot_diameter_mm: 6.0,
+            ..settings()
+        };
+        let vertices = build(&entities, &colors, &vp, &wide, PIXELS_PER_MM);
+        let centre = vp.to_pixels(0.0, 0.0);
+
+        let rim = to_px(vertices[1].position);
+        assert_close(distance(rim, centre), 3.0 * PIXELS_PER_MM, 1e-3);
+    }
+
+    #[test]
     fn zero_velocity_draws_no_arrow() {
         let entities = vec![body_at(0.0, 0.0, 0.0, 0.0), body_at(1.0, 1.0, 0.0, 0.0)];
         let vp = viewport_for(&entities);
 
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         assert_eq!(vertices.len(), 2 * DOT_VERTEX_COUNT);
     }
@@ -350,7 +352,7 @@ mod tests {
             let entities = vec![body_at(0.0, 0.0, v, 1.0)];
             let vp = viewport_for(&entities);
 
-            let vertices = build(&entities, &vp, PIXELS_PER_MM);
+            let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
             assert_eq!(vertices.len(), DOT_VERTEX_COUNT, "velocity {v}");
         }
@@ -379,7 +381,7 @@ mod tests {
         let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0)];
         let vp = viewport_for(&entities);
         let centre = vp.to_pixels(0.0, 0.0);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         let tip = tip_of(arrow_of(&vertices), (1.0, 0.0));
         assert!(
@@ -394,7 +396,7 @@ mod tests {
         let entities = vec![body_at(0.0, 0.0, 0.0, 1e-4)];
         let vp = viewport_for(&entities);
         let centre = vp.to_pixels(0.0, 0.0);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         // Up on screen is smaller pixel y.
         let tip = tip_of(arrow_of(&vertices), (0.0, -1.0));
@@ -407,13 +409,32 @@ mod tests {
         let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0)];
         let vp = viewport_for(&entities);
         let centre = vp.to_pixels(0.0, 0.0);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         let speed = 1e-4;
-        let length = speed * ARROW_SECONDS * vp.scale();
+        let length = speed * settings().arrow_seconds * vp.scale();
         let rim_radius = 2.0 * PIXELS_PER_MM;
         let tip = tip_of(arrow_of(&vertices), (1.0, 0.0));
         // The arrow starts on the rim and its length is measured to the tip.
+        assert_close(tip.0 - centre.0, rim_radius + length, 1e-3);
+    }
+
+    #[test]
+    fn changed_arrow_seconds_changes_the_arrow_length() {
+        let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0)];
+        let vp = viewport_for(&entities);
+        let centre = vp.to_pixels(0.0, 0.0);
+        let colors = [[0xFF; 3]];
+        let short = ViewerSettings {
+            arrow_seconds: 10_000.0,
+            ..settings()
+        };
+        let vertices = build(&entities, &colors, &vp, &short, PIXELS_PER_MM);
+
+        let speed = 1e-4;
+        let length = speed * 10_000.0 * vp.scale();
+        let rim_radius = 2.0 * PIXELS_PER_MM;
+        let tip = tip_of(arrow_of(&vertices), (1.0, 0.0));
         assert_close(tip.0 - centre.0, rim_radius + length, 1e-3);
     }
 
@@ -422,7 +443,7 @@ mod tests {
         let entities = vec![body_at(0.0, 0.0, 0.0, 1e-4)];
         let vp = viewport_for(&entities);
         let centre = vp.to_pixels(0.0, 0.0);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         // The shaft's base corners are the first two vertices of the arrow. Their midpoint is the
         // start of the arrow, which lies on the rim of the dot.
@@ -436,13 +457,14 @@ mod tests {
     #[test]
     fn short_arrow_has_only_a_scaled_head() {
         // A length of half the head: no shaft, and the head is halved in width too.
-        let head_length_px = HEAD_LENGTH_MM * PIXELS_PER_MM;
+        let s = settings();
+        let head_length_px = s.arrow_head_length_mm * PIXELS_PER_MM;
         let scale_probe = viewport_for(&[body_at(0.0, 0.0, 0.0, 0.0)]).scale();
-        let speed = 0.5 * head_length_px / (ARROW_SECONDS * scale_probe);
+        let speed = 0.5 * head_length_px / (s.arrow_seconds * scale_probe);
         let entities = vec![body_at(0.0, 0.0, speed, 0.0)];
         let vp = viewport_for(&entities);
         let centre = vp.to_pixels(0.0, 0.0);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         let arrow = arrow_of(&vertices);
         assert_eq!(arrow.len(), 3, "a short arrow draws only its head");
@@ -454,7 +476,7 @@ mod tests {
         assert_close((base_a.0 + base_b.0) / 2.0, centre.0 + rim_radius, 1e-3);
         assert_close(
             distance(base_a, base_b),
-            0.5 * HEAD_WIDTH_MM * PIXELS_PER_MM,
+            0.5 * s.arrow_head_width_mm * PIXELS_PER_MM,
             1e-3,
         );
     }
@@ -463,7 +485,7 @@ mod tests {
     fn long_arrow_has_shaft_and_full_head() {
         let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0)];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         let arrow = arrow_of(&vertices);
         assert_eq!(arrow.len(), ARROW_VERTEX_COUNT);
@@ -472,7 +494,7 @@ mod tests {
         let head_base_b = to_px(arrow[8].position);
         assert_close(
             distance(head_base_a, head_base_b),
-            HEAD_WIDTH_MM * PIXELS_PER_MM,
+            settings().arrow_head_width_mm * PIXELS_PER_MM,
             1e-3,
         );
     }
@@ -485,7 +507,7 @@ mod tests {
             body_at(0.0, 1.0, 0.0, 1e-4),
         ];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build_white(&entities, &vp, PIXELS_PER_MM);
 
         let dots = 3 * DOT_VERTEX_COUNT;
         // Dot fans start at each body's centre, so each block's first vertex is a centre.
@@ -500,52 +522,26 @@ mod tests {
     }
 
     #[test]
-    fn body_colours_are_distinct_for_twenty_bodies() {
-        let colours: Vec<[u32; 3]> = (0..20).map(|i| body_color(i).map(f32::to_bits)).collect();
-
-        for (i, a) in colours.iter().enumerate() {
-            for b in &colours[i + 1..] {
-                assert_ne!(a, b, "two bodies share a colour");
-            }
-        }
-    }
-
-    #[test]
-    fn palette_colours_are_linear_and_in_range() {
-        for i in 0..PALETTE_SRGB.len() {
-            for c in body_color(i) {
-                assert!((0.0..=1.0).contains(&c), "channel {c} out of range");
-            }
-        }
-        // Okabe-Ito orange: sRGB 0xE6 is about 0.791, which is about 0.807 in linear light.
-        assert_close(
-            f64::from(body_color(0)[0]),
-            srgb_to_linear(0xE6 as f64 / 255.0),
-            1e-6,
-        );
-    }
-
-    #[test]
-    fn generated_colours_are_in_range() {
-        for i in 0..200 {
-            for c in body_color(i) {
-                assert!(
-                    (0.0..=1.0).contains(&c),
-                    "body {i} channel {c} out of range"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn each_body_uses_its_own_colour_on_its_dot() {
-        let entities: Vec<Entity> = (0..20).map(|i| body_at(i as f64, 0.0, 0.0, 0.0)).collect();
+    fn each_body_uses_its_own_colour_on_its_dot_and_arrow() {
+        let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0), body_at(1.0, 0.0, 1e-4, 0.0)];
+        let colors = [[0xE6, 0x9F, 0x00], [0x56, 0xB4, 0xE9]];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &vp, PIXELS_PER_MM);
+        let vertices = build(&entities, &colors, &vp, &settings(), PIXELS_PER_MM);
 
-        for i in 0..entities.len() {
-            assert_eq!(vertices[i * DOT_VERTEX_COUNT].color, body_color(i));
+        let (dots, arrows) = vertices.split_at(2 * DOT_VERTEX_COUNT);
+        for (i, &color) in colors.iter().enumerate() {
+            let expected = linear_rgb(color);
+            let dot = &dots[i * DOT_VERTEX_COUNT..][..DOT_VERTEX_COUNT];
+            let arrow = &arrows[i * ARROW_VERTEX_COUNT..][..ARROW_VERTEX_COUNT];
+            assert!(dot.iter().chain(arrow).all(|v| v.color == expected));
         }
+    }
+
+    #[test]
+    fn linear_rgb_converts_each_channel() {
+        assert_eq!(linear_rgb([0, 255, 0]), [0.0, 1.0, 0.0]);
+        // sRGB 0xE6 is about 0.902, which is about 0.791 in linear light.
+        assert_close(f64::from(linear_rgb([0, 0, 0xE6])[2]), 0.791, 1e-3);
     }
 
     #[test]
@@ -554,13 +550,5 @@ mod tests {
         assert_close(srgb_to_linear(1.0), 1.0, 1e-12);
         // The sRGB midpoint 0.5 is about 0.214 in linear light.
         assert_close(srgb_to_linear(0.5), 0.214_041_14, 1e-6);
-    }
-
-    #[test]
-    fn hsv_primaries() {
-        assert_eq!(hsv_to_srgb(0.0, 1.0, 1.0), [1.0, 0.0, 0.0]);
-        let green = hsv_to_srgb(120.0, 1.0, 1.0);
-        assert_close(green[1], 1.0, 1e-12);
-        assert_close(green[0], 0.0, 1e-12);
     }
 }

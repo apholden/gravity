@@ -1,9 +1,9 @@
-//! Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+//! Shows the bodies of a gravity scene file in a window, drawn with Vulkan.
 //!
-//! Each redraw advances the simulation by the real time since the previous frame, scaled by
-//! [`TIME_SCALE`], with one fourth-order Runge-Kutta step. The bodies are drawn as 4 mm dots with
-//! a velocity arrow each. The viewport is fitted to where the bodies start, so the view does not
-//! follow them.
+//! Each redraw advances the simulation by the real time since the previous frame, scaled by the
+//! scene's `time_scale`, with one fourth-order Runge-Kutta step. The bodies are drawn as dots of
+//! the scene's `dot_diameter_mm`, each with a velocity arrow. The viewport is fitted to where the
+//! bodies start, so the view does not follow them.
 
 mod renderer;
 mod scene;
@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
-use gravity::simulation::three_bodies;
+use gravity::scene_file::{self, Scene, ViewerSettings};
 use renderer::Renderer;
 use viewport::Viewport;
 use winit::application::ApplicationHandler;
@@ -25,23 +25,6 @@ use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-
-/// Simulated seconds that pass per real second.
-///
-/// Two of the bodies pass close to each other at about 77,000 simulated seconds, and the first body
-/// leaves the fixed view at about 125,000. At 1,500 that is about 51 and 83 real seconds, slow
-/// enough to follow and fast enough to see the bodies move from the start.
-const TIME_SCALE: f64 = 1_500.0;
-
-/// The longest real gap between frames that is simulated, in seconds.
-///
-/// A longer gap is a pause, not a frame. Some platforms, such as Wayland, block presentation while
-/// the window is hidden without reporting an occlusion. Stepping over such a gap would be one
-/// huge step, so the clock restarts instead.
-const MAX_FRAME_SECONDS: f64 = 1.0;
-
-/// The window's initial width and height, in logical pixels.
-const INITIAL_WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
 
 /// The window title.
 const WINDOW_TITLE: &str = "gravity";
@@ -54,15 +37,16 @@ const BASE_DPI: f64 = 96.0;
 
 /// The command-line help text.
 const USAGE: &str = "\
-Usage: gravity-viewer [OPTIONS]
+Usage: gravity-viewer [OPTIONS] [scene.toml]
 
-Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+Shows the bodies of a gravity scene file in a window, drawn with Vulkan.
+Without a file, it reads scene.toml in the working directory.
 Close the window or press Escape to exit.
 
 Options:
-  --dpi <number>  The physical pixels per inch of the display. Dots are drawn 4 mm across, so
-                  this makes them exactly that size. Without it, 96 dpi times the window's scale
-                  factor is assumed.
+  --dpi <number>  The physical pixels per inch of the display. Dots are drawn at the size the
+                  scene file gives in millimetres, so this makes them exactly that size. Without
+                  it, 96 dpi times the window's scale factor is assumed.
   -h, --help      Print this help and exit.
 ";
 
@@ -80,12 +64,14 @@ enum Command {
 struct Options {
     /// The physical pixels per inch of the display, if given.
     dpi: Option<f64>,
+    /// The scene file to read, if given.
+    scene: Option<String>,
 }
 
 /// Parses the arguments after the program name.
 ///
-/// Returns a message describing the problem when an argument is unknown, a value is missing, or
-/// the `--dpi` value is not a positive finite number.
+/// Returns a message describing the problem when an option is unknown, a value is missing, the
+/// `--dpi` value is not a positive finite number, or there is more than one scene file.
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = String>,
@@ -108,7 +94,13 @@ where
                 };
                 options.dpi = Some(parse_dpi(&value)?);
             }
-            _ => return Err(format!("unknown argument '{arg}'")),
+            _ if arg.starts_with('-') => return Err(format!("unknown option '{arg}'")),
+            _ if options.scene.is_some() => {
+                return Err(format!(
+                    "only one scene file can be given, not also '{arg}'"
+                ))
+            }
+            _ => options.scene = Some(arg),
         }
     }
     Ok(Command::Run(options))
@@ -139,10 +131,14 @@ fn pixels_per_mm(scale_factor: f64, dpi: Option<f64>) -> f64 {
 
 /// The window, the renderer and the simulation state.
 struct App {
+    /// The settings of the viewer, from the scene file's `[viewer]` table.
+    settings: ViewerSettings,
     /// The bodies' starting state. The viewport is fitted to it and never moves.
     initial: Vec<Entity>,
     /// The bodies as they are now.
     entities: Vec<Entity>,
+    /// The bodies' sRGB colours, in the same order.
+    colors: Vec<[u8; 3]>,
     dpi: Option<f64>,
     pixels_per_mm: f64,
     viewport: Option<Viewport>,
@@ -158,10 +154,17 @@ struct App {
 }
 
 impl App {
-    fn new(dpi: Option<f64>) -> Self {
+    fn new(scene: Scene, dpi: Option<f64>) -> Self {
+        let (initial, colors) = scene
+            .bodies
+            .into_iter()
+            .map(|body| (body.entity, body.color))
+            .unzip();
         Self {
-            initial: three_bodies(),
+            settings: scene.viewer,
+            initial,
             entities: Vec::new(),
+            colors,
             dpi,
             pixels_per_mm: pixels_per_mm(1.0, dpi),
             viewport: None,
@@ -213,7 +216,11 @@ impl App {
         let real_elapsed = self
             .last_frame
             .map(|previous| now.duration_since(previous).as_secs_f64());
-        if let Some(dt) = simulated_seconds(real_elapsed) {
+        if let Some(dt) = simulated_seconds(
+            real_elapsed,
+            self.settings.time_scale,
+            self.settings.max_frame_seconds,
+        ) {
             rk4_step(&mut self.entities, dt);
         }
         self.last_frame = Some(now);
@@ -222,7 +229,13 @@ impl App {
         else {
             return;
         };
-        let vertices = scene::build(&self.entities, viewport, self.pixels_per_mm);
+        let vertices = scene::build(
+            &self.entities,
+            &self.colors,
+            viewport,
+            &self.settings,
+            self.pixels_per_mm,
+        );
         if let Err(error) = renderer.draw(&vertices) {
             self.fail(event_loop, error);
             return;
@@ -236,19 +249,18 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        let [width, height] = self.settings.window_size;
         let attributes = WindowAttributes::default()
             .with_title(WINDOW_TITLE)
-            .with_inner_size(LogicalSize::new(
-                INITIAL_WINDOW_SIZE.0,
-                INITIAL_WINDOW_SIZE.1,
-            ));
+            .with_inner_size(LogicalSize::new(width, height));
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => return self.fail(event_loop, Box::new(error)),
         };
         self.pixels_per_mm = pixels_per_mm(window.scale_factor(), self.dpi);
         self.entities = self.initial.clone();
-        match Renderer::new(Arc::clone(&window)) {
+        let clear_color = scene::linear_rgb(self.settings.background);
+        match Renderer::new(Arc::clone(&window), clear_color) {
             Ok(renderer) => self.renderer = Some(renderer),
             Err(error) => return self.fail(event_loop, error),
         }
@@ -319,24 +331,39 @@ impl App {
 /// The simulated seconds to step for a frame that took `real_elapsed` real seconds.
 ///
 /// Returns `None` for the first frame, which has no elapsed time, and for a gap longer than
-/// [`MAX_FRAME_SECONDS`], which is a pause. Otherwise the elapsed time is scaled by [`TIME_SCALE`].
-fn simulated_seconds(real_elapsed: Option<f64>) -> Option<f64> {
+/// `max_frame_seconds`, which is a pause. Otherwise the elapsed time is scaled by `time_scale`,
+/// the simulated seconds per real second.
+fn simulated_seconds(
+    real_elapsed: Option<f64>,
+    time_scale: f64,
+    max_frame_seconds: f64,
+) -> Option<f64> {
     real_elapsed
-        .filter(|&elapsed| elapsed <= MAX_FRAME_SECONDS)
-        .map(|elapsed| elapsed * TIME_SCALE)
+        .filter(|&elapsed| elapsed <= max_frame_seconds)
+        .map(|elapsed| elapsed * time_scale)
 }
 
 fn main() -> ExitCode {
-    let dpi = match parse_args(std::env::args().skip(1)) {
+    let options = match parse_args(std::env::args().skip(1)) {
         Ok(Command::Help) => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Run(options)) => options.dpi,
+        Ok(Command::Run(options)) => options,
         Err(message) => {
             eprintln!("gravity-viewer: {message}");
             eprintln!("Try 'gravity-viewer --help' for more information.");
             return ExitCode::from(2);
+        }
+    };
+
+    let path = options.scene.as_deref().unwrap_or(scene_file::DEFAULT_PATH);
+    let scene = match scene_file::load(path) {
+        Ok(scene) => scene,
+        Err(message) => {
+            eprintln!("gravity-viewer: {message}");
+            eprintln!("Try 'gravity-viewer --help' for more information.");
+            return ExitCode::FAILURE;
         }
     };
 
@@ -347,7 +374,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut app = App::new(dpi);
+    let mut app = App::new(scene, options.dpi);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("gravity-viewer: the event loop failed: {error}");
         return ExitCode::FAILURE;
@@ -367,6 +394,27 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The viewer settings for the tests: the values that the default scene file gives.
+    fn settings() -> ViewerSettings {
+        ViewerSettings {
+            time_scale: 1_500.0,
+            max_frame_seconds: 1.0,
+            window_size: [1280.0, 720.0],
+            background: [0x19, 0x19, 0x21],
+            dot_diameter_mm: 4.0,
+            arrow_seconds: 20_000.0,
+            arrow_shaft_width_mm: 0.3,
+            arrow_head_length_mm: 1.5,
+            arrow_head_width_mm: 1.2,
+        }
+    }
+
+    /// The simulated seconds for a frame of `real_elapsed`, with the test settings.
+    fn step(real_elapsed: Option<f64>) -> Option<f64> {
+        let s = settings();
+        simulated_seconds(real_elapsed, s.time_scale, s.max_frame_seconds)
+    }
+
     #[test]
     fn no_arguments_runs_with_default_options() {
         assert_eq!(parse_args(args(&[])), Ok(Command::Run(Options::default())));
@@ -380,7 +428,10 @@ mod tests {
 
     #[test]
     fn dpi_takes_a_separate_or_inline_value() {
-        let expected = Ok(Command::Run(Options { dpi: Some(220.0) }));
+        let expected = Ok(Command::Run(Options {
+            dpi: Some(220.0),
+            scene: None,
+        }));
         assert_eq!(parse_args(args(&["--dpi", "220"])), expected);
         assert_eq!(parse_args(args(&["--dpi=220"])), expected);
     }
@@ -400,31 +451,48 @@ mod tests {
     }
 
     #[test]
-    fn unknown_arguments_are_errors() {
+    fn scene_file_is_a_positional_argument() {
+        let expected = Ok(Command::Run(Options {
+            dpi: Some(220.0),
+            scene: Some("a=b.toml".to_string()),
+        }));
+        assert_eq!(parse_args(args(&["a=b.toml", "--dpi", "220"])), expected);
+        assert_eq!(parse_args(args(&["--dpi=220", "a=b.toml"])), expected);
+    }
+
+    #[test]
+    fn unknown_options_and_extra_files_are_errors() {
         assert!(parse_args(args(&["--bogus"])).is_err());
-        assert!(parse_args(args(&["extra"])).is_err());
+        assert!(parse_args(args(&["a.toml", "b.toml"])).is_err());
     }
 
     #[test]
     fn first_frame_takes_no_step() {
-        assert_eq!(simulated_seconds(None), None);
+        assert_eq!(step(None), None);
     }
 
     #[test]
     fn normal_frame_is_scaled_by_time_scale() {
-        let dt = simulated_seconds(Some(1.0 / 60.0)).expect("a step");
-        assert!((dt - TIME_SCALE / 60.0).abs() < 1e-9);
+        let dt = step(Some(1.0 / 60.0)).expect("a step");
+        assert!((dt - settings().time_scale / 60.0).abs() < 1e-9);
     }
 
     #[test]
     fn frame_of_exactly_the_limit_is_simulated() {
-        assert_eq!(simulated_seconds(Some(1.0)), Some(TIME_SCALE));
+        assert_eq!(step(Some(1.0)), Some(settings().time_scale));
     }
 
     #[test]
     fn longer_gap_is_a_pause_with_no_step() {
-        assert_eq!(simulated_seconds(Some(1.5)), None);
-        assert_eq!(simulated_seconds(Some(120.0)), None);
+        assert_eq!(step(Some(1.5)), None);
+        assert_eq!(step(Some(120.0)), None);
+    }
+
+    #[test]
+    fn simulated_seconds_uses_the_given_scale_and_limit() {
+        assert_eq!(simulated_seconds(Some(0.5), 10.0, 1.0), Some(5.0));
+        assert_eq!(simulated_seconds(Some(2.0), 10.0, 3.0), Some(20.0));
+        assert_eq!(simulated_seconds(Some(2.0), 10.0, 1.0), None);
     }
 
     #[test]
