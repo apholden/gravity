@@ -3,6 +3,18 @@
 use crate::entity::Entity;
 use crate::integrator::rk4_step;
 
+/// Returns the initial state of the three-body system that the binaries simulate.
+///
+/// The bodies start at rest, placed asymmetrically, so that the system gains angular momentum
+/// as it evolves.
+pub fn three_bodies() -> Vec<Entity> {
+    vec![
+        Entity::new(1.0, -0.5, 0.0),
+        Entity::new(1.0, 0.5, 0.0),
+        Entity::new(2.0, 0.5, 1.0),
+    ]
+}
+
 /// A system of bodies that is advanced in fixed time steps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Simulation {
@@ -160,6 +172,21 @@ mod tests {
             py.abs() <= tol,
             "y momentum drifted to {py} (tolerance {tol})"
         );
+    }
+
+    #[test]
+    fn three_bodies_has_the_initial_state() {
+        let bodies = three_bodies();
+
+        let [a, b, c] = bodies.as_slice() else {
+            panic!("expected three bodies, got {}", bodies.len());
+        };
+        assert_eq!((a.mass(), a.x, a.y), (1.0, -0.5, 0.0));
+        assert_eq!((b.mass(), b.x, b.y), (1.0, 0.5, 0.0));
+        assert_eq!((c.mass(), c.x, c.y), (2.0, 0.5, 1.0));
+        for body in &bodies {
+            assert_eq!((body.v_x, body.v_y), (0.0, 0.0));
+        }
     }
 
     #[test]

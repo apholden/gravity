@@ -1,0 +1,45 @@
+# viewer
+
+`gravity-viewer` is a workspace member that shows the `gravity` bodies in a window, drawn with Vulkan. It may use crates, unlike the `gravity` package.
+
+## Commands
+
+- `cargo run -p gravity-viewer --release`: open the window.
+- `cargo test -p gravity-viewer`: unit tests for this crate.
+- Regenerate the shader after any change to `shader/`, then commit `src/shader.spv`:
+
+```sh
+# Once: install the shader compiler. It pins its own nightly Rust toolchain.
+cargo install cargo-gpu --version 0.11.0 --locked
+
+# From the repository root: rebuild the shader and copy it into the crate.
+cargo gpu build \
+  --shader-crate viewer/shader \
+  --target spirv-unknown-vulkan1.2 \
+  --output-dir target/shader
+cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
+```
+
+## Layout
+
+- `src/main.rs`: the winit 0.30 event loop, the time scale and the `--dpi` option.
+- `src/renderer.rs`: the raw `ash` renderer. It is the only module that uses `unsafe`.
+- `src/scene.rs`: `build`, which turns the bodies into a triangle list of dots and arrows, and `body_color`.
+- `src/viewport.rs`: `Viewport`, the mapping from metres to pixels and to Vulkan normalised device coordinates.
+- `src/shader.spv`: the compiled shader, committed to the repository.
+- `shader/`: the `gravity-viewer-shader` crate, written in rust-gpu with `spirv-std`.
+
+## Invariants
+
+- The shader is written in rust-gpu. `src/shader.spv` is what the build uses, so a normal build needs only stable Rust. Regenerate and commit `src/shader.spv` with every shader change.
+- The shader is compiled for `spirv-unknown-vulkan1.2`, which uses the Vulkan memory model. The renderer requests Vulkan 1.2, requires `vulkanMemoryModel` on the device and enables it. Do not lower the API version without changing the shader target.
+- Vertices are already in Vulkan NDC: (-1, -1) is the top left and y points down. The shader does no coordinate conversion.
+- `Viewport::fit` uses only the initial bodies and the window size. It never follows the moving bodies, and it is refitted only on resize.
+- `scene::build` draws in pixels and converts to NDC through `Viewport::to_ndc`. Dots come before arrows, so no dot hides an arrow.
+- Dots are 4 mm across: the physical pixels per millimetre come from `--dpi`, or from 96 dpi times the scale factor by default.
+- The simulation advances at `TIME_SCALE` (1,500 simulated seconds per real second), so all the bodies stay in the fixed view for about 83 real seconds. A real gap between frames longer than `MAX_FRAME_SECONDS` (1 s) is a pause: no step is taken and the clock restarts. Hidden windows also restart the clock.
+- `ARROW_SECONDS` sets arrow length: speed times `ARROW_SECONDS` times the viewport scale, so the tip is where the body would be after 20,000 simulated seconds. Arrows are drawn in the body's colour.
+- `ash` uses its default `loaded` feature, so `libvulkan` is opened at run time and the build needs no Vulkan SDK.
+- Every `unsafe` block has a `// SAFETY:` comment. The renderer waits for device idle before destroying anything, and it destroys the surface before the window.
+- Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
+- Unit tests go in a `#[cfg(test)] mod tests` at the bottom of each module.

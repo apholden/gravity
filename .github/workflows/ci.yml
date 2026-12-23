@@ -20,12 +20,12 @@ jobs:
           rustup default stable
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Lint
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run unit tests
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
-        run: cargo test --locked
+        run: cargo test --locked --workspace

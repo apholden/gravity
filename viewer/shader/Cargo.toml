@@ -1,0 +1,15 @@
+[package]
+name = "gravity-viewer-shader"
+version = "0.1.0"
+edition = "2021"
+description = "rust-gpu shaders for the gravity viewer, compiled to SPIR-V"
+license = "MIT"
+publish = false
+
+[dependencies]
+spirv-std = "0.11.0"
+
+[lints.rust]
+# The spirv attribute macros expand to code gated on `target_arch = "spirv"`, which rustc does not
+# know about when checking this crate for the host.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("spirv"))'] }
