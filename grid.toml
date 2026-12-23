@@ -1,0 +1,794 @@
+# A grid of 121 bodies, for either program: the settings, then the initial state.
+#
+# There is one body for each integer point from (-5, -5) to (5, 5). Its x and y are each offset
+# from that point by an independent random amount from -0.5 to 0.5, and its mass is random from 0.5
+# to 5 kg. All were drawn uniformly, once, and are fixed here. The bodies start at rest.
+
+# Settings for the physics, which both programs use.
+
+[physics]
+# Gravity is softened at distances near or below this length, in metres: the pull between two bodies
+# is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
+#
+# Without softening, bodies that nearly collide pull so hard that a fixed time step cannot follow
+# them, and they are flung away at false speeds. Zero gives exactly Newtonian gravity.
+softening_length = 0.1
+
+# Settings for the `gravity` binary, which prints the state of the bodies.
+
+[cli]
+# The number of steps to simulate.
+total_steps = 10_000
+# The state is printed once every this many steps, plus the initial and final states.
+# Above zero.
+steps_per_print = 100
+# Seconds of simulated time that each Runge-Kutta step advances. Above zero.
+time_step = 10.0
+
+# Settings for the `gravity-viewer` window, which draws the bodies with Vulkan.
+
+[viewer]
+# Simulated seconds that pass per real second.
+#
+# At 1,500, 100,000 simulated seconds take about 67 real seconds.
+time_scale = 1_500.0
+# The longest real gap between frames that is simulated, in seconds.
+#
+# A longer gap is a pause, not a frame. Some platforms, such as Wayland, block presentation while
+# the window is hidden without reporting an occlusion. Stepping over such a gap would be one huge
+# step, so the clock restarts instead.
+max_frame_seconds = 1.0
+# The window's initial width and height, in logical pixels.
+window_size = [1280.0, 720.0]
+# The colour the window is cleared to before the bodies are drawn: near black, in sRGB.
+background = "#191921"
+# Diameter of a body's dot, in millimetres.
+dot_diameter_mm = 4.0
+# Simulated seconds that a velocity arrow spans in length.
+#
+# An arrow's tip is where its body would be after this many simulated seconds at its present
+# velocity. At the viewer's time scale of 1,500 simulated seconds per real second, that is about
+# 13 real seconds.
+arrow_seconds = 20_000.0
+# Width of an arrow's shaft, in millimetres.
+arrow_shaft_width_mm = 0.3
+# Length of an arrow's head, in millimetres.
+arrow_head_length_mm = 1.5
+# Width of an arrow's head, in millimetres.
+arrow_head_width_mm = 1.2
+
+# Each [[body]] needs:
+#   mass:     kilograms, above zero
+#   position: [x, y] in metres
+#   color:    "#RRGGBB" in sRGB, used by the viewer
+#
+# The colors are from the colour-blind-safe Okabe-Ito palette. They only tell neighbours apart.
+#
+# The bodies are in rows from y = -5 up, and from x = -5 up in each row. The comment above each body
+# is its grid point.
+
+# (-5, -5)
+[[body]]
+mass = 4.3710
+position = [-5.4550, -4.8885]
+color = "#E69F00" # orange
+
+# (-4, -5)
+[[body]]
+mass = 2.1171
+position = [-3.8935, -5.3705]
+color = "#56B4E9" # sky blue
+
+# (-3, -5)
+[[body]]
+mass = 3.2999
+position = [-3.1344, -5.4726]
+color = "#009E73" # bluish green
+
+# (-2, -5)
+[[body]]
+mass = 3.0158
+position = [-1.9975, -5.0841]
+color = "#F0E442" # yellow
+
+# (-1, -5)
+[[body]]
+mass = 2.6971
+position = [-1.4376, -4.6714]
+color = "#CC79A7" # reddish purple
+
+# (0, -5)
+[[body]]
+mass = 4.9928
+position = [0.2366, -5.1555]
+color = "#E69F00" # orange
+
+# (1, -5)
+[[body]]
+mass = 2.4042
+position = [1.3098, -4.8773]
+color = "#56B4E9" # sky blue
+
+# (2, -5)
+[[body]]
+mass = 4.2849
+position = [2.1685, -5.0991]
+color = "#009E73" # bluish green
+
+# (3, -5)
+[[body]]
+mass = 0.7757
+position = [3.2095, -5.3522]
+color = "#F0E442" # yellow
+
+# (4, -5)
+[[body]]
+mass = 4.0194
+position = [3.5890, -4.7472]
+color = "#CC79A7" # reddish purple
+
+# (5, -5)
+[[body]]
+mass = 4.0607
+position = [4.8679, -4.9363]
+color = "#E69F00" # orange
+
+# (-5, -4)
+[[body]]
+mass = 4.6097
+position = [-4.5746, -4.1849]
+color = "#009E73" # bluish green
+
+# (-4, -4)
+[[body]]
+mass = 1.3703
+position = [-3.8623, -4.1136]
+color = "#F0E442" # yellow
+
+# (-3, -4)
+[[body]]
+mass = 3.1795
+position = [-3.0434, -4.4815]
+color = "#CC79A7" # reddish purple
+
+# (-2, -4)
+[[body]]
+mass = 3.2713
+position = [-1.5500, -3.6997]
+color = "#E69F00" # orange
+
+# (-1, -4)
+[[body]]
+mass = 1.8334
+position = [-1.0391, -4.1174]
+color = "#56B4E9" # sky blue
+
+# (0, -4)
+[[body]]
+mass = 2.0867
+position = [0.4310, -3.6374]
+color = "#009E73" # bluish green
+
+# (1, -4)
+[[body]]
+mass = 4.2874
+position = [0.5219, -3.9115]
+color = "#F0E442" # yellow
+
+# (2, -4)
+[[body]]
+mass = 4.6688
+position = [1.8430, -4.4626]
+color = "#CC79A7" # reddish purple
+
+# (3, -4)
+[[body]]
+mass = 4.9691
+position = [3.4485, -3.8232]
+color = "#E69F00" # orange
+
+# (4, -4)
+[[body]]
+mass = 4.1875
+position = [4.4266, -4.0771]
+color = "#56B4E9" # sky blue
+
+# (5, -4)
+[[body]]
+mass = 2.3711
+position = [4.5502, -4.0068]
+color = "#009E73" # bluish green
+
+# (-5, -3)
+[[body]]
+mass = 3.6707
+position = [-4.7263, -3.4058]
+color = "#CC79A7" # reddish purple
+
+# (-4, -3)
+[[body]]
+mass = 4.0224
+position = [-4.4167, -2.5809]
+color = "#E69F00" # orange
+
+# (-3, -3)
+[[body]]
+mass = 2.1984
+position = [-2.5658, -2.5115]
+color = "#56B4E9" # sky blue
+
+# (-2, -3)
+[[body]]
+mass = 1.2742
+position = [-2.2203, -3.0796]
+color = "#009E73" # bluish green
+
+# (-1, -3)
+[[body]]
+mass = 2.1985
+position = [-0.6978, -2.9317]
+color = "#F0E442" # yellow
+
+# (0, -3)
+[[body]]
+mass = 4.8209
+position = [-0.3305, -3.2609]
+color = "#CC79A7" # reddish purple
+
+# (1, -3)
+[[body]]
+mass = 3.3479
+position = [1.3335, -2.5213]
+color = "#E69F00" # orange
+
+# (2, -3)
+[[body]]
+mass = 0.8682
+position = [1.8423, -3.4995]
+color = "#56B4E9" # sky blue
+
+# (3, -3)
+[[body]]
+mass = 1.5811
+position = [2.6800, -3.1287]
+color = "#009E73" # bluish green
+
+# (4, -3)
+[[body]]
+mass = 2.4428
+position = [4.2885, -3.3328]
+color = "#F0E442" # yellow
+
+# (5, -3)
+[[body]]
+mass = 0.9586
+position = [5.3777, -2.8936]
+color = "#CC79A7" # reddish purple
+
+# (-5, -2)
+[[body]]
+mass = 1.6317
+position = [-4.9433, -2.1163]
+color = "#56B4E9" # sky blue
+
+# (-4, -2)
+[[body]]
+mass = 2.1154
+position = [-4.2671, -2.3776]
+color = "#009E73" # bluish green
+
+# (-3, -2)
+[[body]]
+mass = 1.3073
+position = [-2.9568, -2.1256]
+color = "#F0E442" # yellow
+
+# (-2, -2)
+[[body]]
+mass = 1.6319
+position = [-2.3768, -2.3956]
+color = "#CC79A7" # reddish purple
+
+# (-1, -2)
+[[body]]
+mass = 0.7210
+position = [-0.7580, -2.2400]
+color = "#E69F00" # orange
+
+# (0, -2)
+[[body]]
+mass = 3.3920
+position = [0.3782, -1.8213]
+color = "#56B4E9" # sky blue
+
+# (1, -2)
+[[body]]
+mass = 4.6079
+position = [1.2139, -1.8262]
+color = "#009E73" # bluish green
+
+# (2, -2)
+[[body]]
+mass = 2.8416
+position = [1.7414, -1.9975]
+color = "#F0E442" # yellow
+
+# (3, -2)
+[[body]]
+mass = 0.6502
+position = [3.1695, -1.6356]
+color = "#CC79A7" # reddish purple
+
+# (4, -2)
+[[body]]
+mass = 2.3713
+position = [3.9410, -1.7339]
+color = "#E69F00" # orange
+
+# (5, -2)
+[[body]]
+mass = 2.2419
+position = [4.8092, -2.0595]
+color = "#56B4E9" # sky blue
+
+# (-5, -1)
+[[body]]
+mass = 1.7133
+position = [-4.5157, -0.7756]
+color = "#F0E442" # yellow
+
+# (-4, -1)
+[[body]]
+mass = 3.2646
+position = [-4.4574, -0.9252]
+color = "#CC79A7" # reddish purple
+
+# (-3, -1)
+[[body]]
+mass = 0.5846
+position = [-2.9649, -0.9039]
+color = "#E69F00" # orange
+
+# (-2, -1)
+[[body]]
+mass = 3.6579
+position = [-1.8209, -0.9935]
+color = "#56B4E9" # sky blue
+
+# (-1, -1)
+[[body]]
+mass = 1.0469
+position = [-1.2543, -1.0257]
+color = "#009E73" # bluish green
+
+# (0, -1)
+[[body]]
+mass = 3.5185
+position = [-0.0306, -1.1569]
+color = "#F0E442" # yellow
+
+# (1, -1)
+[[body]]
+mass = 1.1101
+position = [1.1961, -1.4138]
+color = "#CC79A7" # reddish purple
+
+# (2, -1)
+[[body]]
+mass = 3.5520
+position = [1.7208, -1.4843]
+color = "#E69F00" # orange
+
+# (3, -1)
+[[body]]
+mass = 1.2213
+position = [2.6251, -1.2043]
+color = "#56B4E9" # sky blue
+
+# (4, -1)
+[[body]]
+mass = 3.0563
+position = [3.8233, -1.3745]
+color = "#009E73" # bluish green
+
+# (5, -1)
+[[body]]
+mass = 4.7567
+position = [5.0723, -0.5814]
+color = "#F0E442" # yellow
+
+# (-5, 0)
+[[body]]
+mass = 1.0934
+position = [-5.3598, 0.2377]
+color = "#E69F00" # orange
+
+# (-4, 0)
+[[body]]
+mass = 1.1410
+position = [-3.5309, -0.2103]
+color = "#56B4E9" # sky blue
+
+# (-3, 0)
+[[body]]
+mass = 3.4464
+position = [-3.0787, -0.4940]
+color = "#009E73" # bluish green
+
+# (-2, 0)
+[[body]]
+mass = 1.2978
+position = [-2.3697, 0.3567]
+color = "#F0E442" # yellow
+
+# (-1, 0)
+[[body]]
+mass = 0.8133
+position = [-0.8482, -0.1132]
+color = "#CC79A7" # reddish purple
+
+# (0, 0)
+[[body]]
+mass = 1.1281
+position = [0.1012, -0.1886]
+color = "#E69F00" # orange
+
+# (1, 0)
+[[body]]
+mass = 3.0700
+position = [0.5008, -0.2657]
+color = "#56B4E9" # sky blue
+
+# (2, 0)
+[[body]]
+mass = 1.0250
+position = [1.7041, 0.1292]
+color = "#009E73" # bluish green
+
+# (3, 0)
+[[body]]
+mass = 3.6727
+position = [2.6261, 0.0431]
+color = "#F0E442" # yellow
+
+# (4, 0)
+[[body]]
+mass = 3.3637
+position = [3.7218, 0.4993]
+color = "#CC79A7" # reddish purple
+
+# (5, 0)
+[[body]]
+mass = 4.4926
+position = [4.8311, -0.2791]
+color = "#E69F00" # orange
+
+# (-5, 1)
+[[body]]
+mass = 3.0798
+position = [-5.4908, 0.5373]
+color = "#009E73" # bluish green
+
+# (-4, 1)
+[[body]]
+mass = 3.5891
+position = [-3.8903, 1.3077]
+color = "#F0E442" # yellow
+
+# (-3, 1)
+[[body]]
+mass = 2.3162
+position = [-3.1693, 1.1053]
+color = "#CC79A7" # reddish purple
+
+# (-2, 1)
+[[body]]
+mass = 2.5916
+position = [-2.0400, 0.7216]
+color = "#E69F00" # orange
+
+# (-1, 1)
+[[body]]
+mass = 1.8961
+position = [-0.8856, 1.1931]
+color = "#56B4E9" # sky blue
+
+# (0, 1)
+[[body]]
+mass = 2.3120
+position = [-0.1141, 0.8236]
+color = "#009E73" # bluish green
+
+# (1, 1)
+[[body]]
+mass = 3.7739
+position = [0.5048, 1.0459]
+color = "#F0E442" # yellow
+
+# (2, 1)
+[[body]]
+mass = 3.4727
+position = [2.3750, 0.8892]
+color = "#CC79A7" # reddish purple
+
+# (3, 1)
+[[body]]
+mass = 4.3496
+position = [2.5247, 1.3230]
+color = "#E69F00" # orange
+
+# (4, 1)
+[[body]]
+mass = 2.6390
+position = [3.9805, 1.3864]
+color = "#56B4E9" # sky blue
+
+# (5, 1)
+[[body]]
+mass = 1.3507
+position = [5.0899, 0.7303]
+color = "#009E73" # bluish green
+
+# (-5, 2)
+[[body]]
+mass = 0.7294
+position = [-5.3084, 1.8363]
+color = "#CC79A7" # reddish purple
+
+# (-4, 2)
+[[body]]
+mass = 3.7785
+position = [-3.8303, 2.1685]
+color = "#E69F00" # orange
+
+# (-3, 2)
+[[body]]
+mass = 3.2173
+position = [-3.4776, 2.1915]
+color = "#56B4E9" # sky blue
+
+# (-2, 2)
+[[body]]
+mass = 2.0524
+position = [-1.9907, 1.6375]
+color = "#009E73" # bluish green
+
+# (-1, 2)
+[[body]]
+mass = 3.8826
+position = [-0.8622, 1.6461]
+color = "#F0E442" # yellow
+
+# (0, 2)
+[[body]]
+mass = 1.8682
+position = [-0.4456, 1.8971]
+color = "#CC79A7" # reddish purple
+
+# (1, 2)
+[[body]]
+mass = 4.0096
+position = [0.8454, 2.2527]
+color = "#E69F00" # orange
+
+# (2, 2)
+[[body]]
+mass = 1.3261
+position = [1.5111, 2.3275]
+color = "#56B4E9" # sky blue
+
+# (3, 2)
+[[body]]
+mass = 1.6681
+position = [3.2854, 1.9658]
+color = "#009E73" # bluish green
+
+# (4, 2)
+[[body]]
+mass = 3.4378
+position = [4.2697, 1.6200]
+color = "#F0E442" # yellow
+
+# (5, 2)
+[[body]]
+mass = 1.2568
+position = [4.5974, 1.7427]
+color = "#CC79A7" # reddish purple
+
+# (-5, 3)
+[[body]]
+mass = 3.5039
+position = [-4.7028, 2.8609]
+color = "#56B4E9" # sky blue
+
+# (-4, 3)
+[[body]]
+mass = 1.4484
+position = [-3.7455, 2.5594]
+color = "#009E73" # bluish green
+
+# (-3, 3)
+[[body]]
+mass = 4.7866
+position = [-3.1974, 2.5300]
+color = "#F0E442" # yellow
+
+# (-2, 3)
+[[body]]
+mass = 1.7088
+position = [-2.4918, 3.0194]
+color = "#CC79A7" # reddish purple
+
+# (-1, 3)
+[[body]]
+mass = 3.5918
+position = [-0.9490, 2.8217]
+color = "#E69F00" # orange
+
+# (0, 3)
+[[body]]
+mass = 0.6904
+position = [0.0882, 2.6795]
+color = "#56B4E9" # sky blue
+
+# (1, 3)
+[[body]]
+mass = 1.2764
+position = [1.3471, 3.2687]
+color = "#009E73" # bluish green
+
+# (2, 3)
+[[body]]
+mass = 2.6767
+position = [2.4375, 3.4202]
+color = "#F0E442" # yellow
+
+# (3, 3)
+[[body]]
+mass = 0.5508
+position = [2.5144, 2.6839]
+color = "#CC79A7" # reddish purple
+
+# (4, 3)
+[[body]]
+mass = 3.2886
+position = [4.4805, 3.1378]
+color = "#E69F00" # orange
+
+# (5, 3)
+[[body]]
+mass = 3.3505
+position = [4.8594, 3.1663]
+color = "#56B4E9" # sky blue
+
+# (-5, 4)
+[[body]]
+mass = 3.2483
+position = [-4.9729, 3.9933]
+color = "#F0E442" # yellow
+
+# (-4, 4)
+[[body]]
+mass = 3.6932
+position = [-4.1108, 3.7716]
+color = "#CC79A7" # reddish purple
+
+# (-3, 4)
+[[body]]
+mass = 3.7976
+position = [-2.5960, 3.7568]
+color = "#E69F00" # orange
+
+# (-2, 4)
+[[body]]
+mass = 1.2772
+position = [-1.9407, 3.9148]
+color = "#56B4E9" # sky blue
+
+# (-1, 4)
+[[body]]
+mass = 1.9555
+position = [-1.3028, 3.6946]
+color = "#009E73" # bluish green
+
+# (0, 4)
+[[body]]
+mass = 3.9369
+position = [0.3338, 4.0934]
+color = "#F0E442" # yellow
+
+# (1, 4)
+[[body]]
+mass = 3.8391
+position = [0.9668, 3.6833]
+color = "#CC79A7" # reddish purple
+
+# (2, 4)
+[[body]]
+mass = 1.2518
+position = [1.8195, 3.8566]
+color = "#E69F00" # orange
+
+# (3, 4)
+[[body]]
+mass = 3.7559
+position = [2.6172, 4.4774]
+color = "#56B4E9" # sky blue
+
+# (4, 4)
+[[body]]
+mass = 2.3562
+position = [4.4679, 4.4873]
+color = "#009E73" # bluish green
+
+# (5, 4)
+[[body]]
+mass = 4.3937
+position = [4.5847, 4.2836]
+color = "#F0E442" # yellow
+
+# (-5, 5)
+[[body]]
+mass = 4.7458
+position = [-5.1049, 4.6060]
+color = "#E69F00" # orange
+
+# (-4, 5)
+[[body]]
+mass = 4.8995
+position = [-3.5141, 5.4152]
+color = "#56B4E9" # sky blue
+
+# (-3, 5)
+[[body]]
+mass = 2.6897
+position = [-2.8315, 5.3494]
+color = "#009E73" # bluish green
+
+# (-2, 5)
+[[body]]
+mass = 3.3342
+position = [-2.0338, 4.8064]
+color = "#F0E442" # yellow
+
+# (-1, 5)
+[[body]]
+mass = 2.1391
+position = [-0.8393, 5.4211]
+color = "#CC79A7" # reddish purple
+
+# (0, 5)
+[[body]]
+mass = 1.4190
+position = [0.3372, 4.8588]
+color = "#E69F00" # orange
+
+# (1, 5)
+[[body]]
+mass = 3.8820
+position = [0.7745, 4.9539]
+color = "#56B4E9" # sky blue
+
+# (2, 5)
+[[body]]
+mass = 2.1637
+position = [1.7969, 4.5107]
+color = "#009E73" # bluish green
+
+# (3, 5)
+[[body]]
+mass = 3.5931
+position = [2.6858, 4.9318]
+color = "#F0E442" # yellow
+
+# (4, 5)
+[[body]]
+mass = 0.7039
+position = [3.6779, 5.3730]
+color = "#CC79A7" # reddish purple
+
+# (5, 5)
+[[body]]
+mass = 0.7479
+position = [4.8191, 4.7998]
+color = "#E69F00" # orange

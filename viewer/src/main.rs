@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
-use gravity::scene_file::{self, Scene, ViewerSettings};
+use gravity::scene_file::{self, PhysicsSettings, Scene, ViewerSettings};
 use renderer::Renderer;
 use viewport::Viewport;
 use winit::application::ApplicationHandler;
@@ -131,6 +131,8 @@ fn pixels_per_mm(scale_factor: f64, dpi: Option<f64>) -> f64 {
 
 /// The window, the renderer and the simulation state.
 struct App {
+    /// The settings of the physics, from the scene file's `[physics]` table.
+    physics: PhysicsSettings,
     /// The settings of the viewer, from the scene file's `[viewer]` table.
     settings: ViewerSettings,
     /// The bodies' starting state. The viewport is fitted to it and never moves.
@@ -161,6 +163,7 @@ impl App {
             .map(|body| (body.entity, body.color))
             .unzip();
         Self {
+            physics: scene.physics,
             settings: scene.viewer,
             initial,
             entities: Vec::new(),
@@ -221,7 +224,7 @@ impl App {
             self.settings.time_scale,
             self.settings.max_frame_seconds,
         ) {
-            rk4_step(&mut self.entities, dt);
+            rk4_step(&mut self.entities, dt, self.physics.softening_length);
         }
         self.last_frame = Some(now);
 

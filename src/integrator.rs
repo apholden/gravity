@@ -52,28 +52,30 @@ fn weighted_sum(k1: &[Vec2], k2: &[Vec2], k3: &[Vec2], k4: &[Vec2]) -> Vec<Vec2>
 /// The slopes are evaluated at the positions given by the stages, so the mass of each body is
 /// the only property taken from the entities; their current positions and velocities are the
 /// starting state.
-pub fn rk4_step(entities: &mut [Entity], dt: f64) {
+///
+/// `softening_length` is passed to [`accelerations`]. Zero gives Newton's law.
+pub fn rk4_step(entities: &mut [Entity], dt: f64, softening_length: f64) {
     let pos0: Vec<Vec2> = entities.iter().map(|e| (e.x, e.y)).collect();
     let vel0: Vec<Vec2> = entities.iter().map(|e| (e.v_x, e.v_y)).collect();
     let half = dt * HALF;
 
     // Stage 1: slopes at the starting state.
-    let acc1 = accelerations(entities, &pos0);
+    let acc1 = accelerations(entities, &pos0, softening_length);
 
     // Stage 2: slopes at the midpoint, reached with the stage 1 slopes.
     let pos1 = offset(&pos0, half, &vel0);
     let vel1 = offset(&vel0, half, &acc1);
-    let acc2 = accelerations(entities, &pos1);
+    let acc2 = accelerations(entities, &pos1, softening_length);
 
     // Stage 3: slopes at the midpoint, reached with the stage 2 slopes.
     let pos2 = offset(&pos0, half, &vel1);
     let vel2 = offset(&vel0, half, &acc2);
-    let acc3 = accelerations(entities, &pos2);
+    let acc3 = accelerations(entities, &pos2, softening_length);
 
     // Stage 4: slopes at the end of the step, reached with the stage 3 slopes.
     let pos3 = offset(&pos0, dt, &vel2);
     let vel3 = offset(&vel0, dt, &acc3);
-    let acc4 = accelerations(entities, &pos3);
+    let acc4 = accelerations(entities, &pos3, softening_length);
 
     // Combine the slopes: state + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4).
     let pos_slope = weighted_sum(&vel0, &vel1, &vel2, &vel3);
@@ -161,7 +163,7 @@ mod tests {
         let (mut bodies, omega) = circular_pair(m, r);
         let dt = t_end / steps as f64;
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt);
+            rk4_step(&mut bodies, dt, 0.0);
         }
         let angle = omega * t_end;
         let (expected_x, expected_y) = (r * angle.cos(), r * angle.sin());
@@ -181,7 +183,7 @@ mod tests {
         let steps = 500;
 
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt);
+            rk4_step(&mut bodies, dt, 0.0);
         }
 
         let t = dt * steps as f64;
@@ -200,7 +202,7 @@ mod tests {
         let dt = 0.01;
 
         for _ in 0..50 {
-            rk4_step(&mut bodies, dt);
+            rk4_step(&mut bodies, dt, 0.0);
             let [left, right] = bodies.as_slice() else {
                 panic!("expected two bodies");
             };
@@ -228,7 +230,7 @@ mod tests {
         let mut bodies = vec![Entity::new(m, 0.0, 0.0), Entity::new(m, 1.0, 0.0)];
         let dt = 0.01;
 
-        rk4_step(&mut bodies, dt);
+        rk4_step(&mut bodies, dt, 0.0);
 
         let expected_v = dt + 2.0 * dt.powi(3) / 3.0;
         let expected_x = dt * dt / 2.0 + dt.powi(4) / 6.0;
@@ -266,7 +268,7 @@ mod tests {
         let (p_x_0, p_y_0) = momentum(&bodies);
         let mut max_energy_error: f64 = 0.0;
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt);
+            rk4_step(&mut bodies, dt, 0.0);
             max_energy_error =
                 max_energy_error.max(((energy(&bodies) - energy_0) / energy_0).abs());
         }
@@ -295,7 +297,7 @@ mod tests {
     #[test]
     fn empty_system_steps_without_panicking() {
         let mut bodies: Vec<Entity> = Vec::new();
-        rk4_step(&mut bodies, 0.1);
+        rk4_step(&mut bodies, 0.1, 0.0);
         assert!(bodies.is_empty());
     }
 }

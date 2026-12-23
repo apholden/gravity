@@ -1,8 +1,17 @@
-# The scene that the binaries simulate: the settings of each program, then the initial state of the
-# three-body system.
+# The scene that the binaries simulate: the settings, then the initial state of the three-body
+# system.
 #
 # The bodies start at rest, placed asymmetrically, so that the system gains angular momentum as it
 # evolves.
+
+# Settings for the physics, which both programs use.
+
+[physics]
+# Gravity is softened at distances near or below this length, in metres: the pull between two bodies
+# is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
+#
+# Zero gives exactly Newtonian gravity.
+softening_length = 0.0
 
 # Settings for the `gravity` binary, which prints the state of the bodies.
 

@@ -22,7 +22,7 @@ cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 
 ## Layout
 
-- `src/main.rs`: the winit 0.30 event loop, the `--dpi` option and the scene file argument. The time scale and the window and drawing settings come from the `[viewer]` section of the scene file.
+- `src/main.rs`: the winit 0.30 event loop, the `--dpi` option and the scene file argument. The time scale and the window and drawing settings come from the `[viewer]` section of the scene file, and the softening length from `[physics]`.
 - `src/renderer.rs`: the raw `ash` renderer. It is the only module that uses `unsafe`.
 - `src/scene.rs`: `build`, which turns the bodies into a triangle list of dots and arrows, in the scene file's colours.
 - `src/viewport.rs`: `Viewport`, the mapping from metres to pixels and to Vulkan normalised device coordinates.

@@ -3,19 +3,20 @@
 Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` and `scene_file` depend on `entity`.
 
 - `entity.rs`: `Entity` (fixed mass, public position and velocity).
-- `physics.rs`: `G` and `accelerations`, which returns the pairwise gravitational acceleration of each body from the masses and the given positions.
+- `physics.rs`: `G` and `accelerations`, which returns the pairwise gravitational acceleration of each body from the masses, the given positions and the softening length.
 - `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `physics::accelerations`.
 - `simulation.rs`: `Simulation::step`, which calls `rk4_step`.
-- `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position and colour). `main.rs` and the viewer both use it.
+- `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `physics` (the `[physics]` settings, which both programs use), `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position and colour). `main.rs` and the viewer both use it.
 - `format.rs`: `format_real`, and `Display` for `Entity` and `EntityList`.
 - `main.rs` is thin: it reads the `[cli]` settings and the bodies from the scene file, and uses the `gravity` library crate. It holds no settings.
 
 Invariants:
 
-- The order and values of the bodies in the root `scene.toml` are part of the printed output, so change them only with the output. The values in its `[cli]` section are part of the printed output too, so change them only with the output.
+- The order and values of the bodies in the root `scene.toml` are part of the printed output, so change them only with the output. The values in its `[physics]` and `[cli]` sections are part of the printed output too, so change them only with the output.
 - `scene_file` parses with the `toml` and `serde` crates. Every section and key is required, and unknown keys are errors.
 - The settings live only in the scene file. The code has no defaults for them.
 - `scene_file` rejects masses that are not finite and above zero and bodies that share a position, because `accelerations` would divide by zero.
+- A `softening_length` of zero must give bit-for-bit the unsoftened result, so that the default output does not change.
 
 - Floating-point operation order affects the printed output, and no test checks the full output. Do not use `mul_add`, `hypot` or `powi`, or reorder arithmetic, unless a change in output is intended.
 - `rk4_step` evaluates four stages in order (k1 at the current state, then k2 and k3 at the midpoints, then k4 at the endpoint). The final combination is `y0 + dt * SIXTH * (k1 + 2*k2 + 2*k3 + k4)`, summed left to right.

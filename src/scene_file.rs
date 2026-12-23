@@ -1,9 +1,12 @@
-//! Reading a scene from a TOML scene file: the settings of each program, and the initial bodies.
+//! Reading a scene from a TOML scene file: the settings, and the initial bodies.
 //!
-//! A scene file has one `[cli]` table for the `gravity` binary, one `[viewer]` table for the Vulkan
+//! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity` binary, one `[viewer]` table for the Vulkan
 //! viewer, and one `[[body]]` table per body. Every key is required, and unknown keys are errors:
 //!
 //! ```toml
+//! [physics]
+//! softening_length = 0.0       # metres, zero for exactly Newtonian gravity
+//!
 //! [cli]
 //! total_steps = 100_000        # steps to simulate
 //! steps_per_print = 1_000      # print once every this many steps
@@ -32,15 +35,28 @@ use crate::entity::Entity;
 /// The scene file that the binaries read when none is given, relative to the working directory.
 pub const DEFAULT_PATH: &str = "scene.toml";
 
-/// A whole scene file: the settings of each program, and the initial bodies.
+/// A whole scene file: the settings, and the initial bodies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
+    /// The settings of the physics, from the `[physics]` table. Both programs use them.
+    pub physics: PhysicsSettings,
     /// The settings of the `gravity` binary, from the `[cli]` table.
     pub cli: CliSettings,
     /// The settings of the Vulkan viewer, from the `[viewer]` table.
     pub viewer: ViewerSettings,
     /// The initial bodies, in file order.
     pub bodies: Vec<Body>,
+}
+
+/// The settings of the physics, from the `[physics]` table.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsSettings {
+    /// The distance below which gravity is softened, in metres: see
+    /// [`accelerations`](crate::physics::accelerations). Zero, for exactly Newtonian gravity, or
+    /// above.
+    #[serde(deserialize_with = "zero_or_positive")]
+    pub softening_length: f64,
 }
 
 /// The settings of the `gravity` binary, from the `[cli]` table.
@@ -145,6 +161,7 @@ pub fn parse(text: &str) -> Result<Scene, String> {
         });
     }
     Ok(Scene {
+        physics: file.physics,
         cli: file.cli,
         viewer: file.viewer,
         bodies,
@@ -155,6 +172,7 @@ pub fn parse(text: &str) -> Result<Scene, String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SceneTable {
+    physics: PhysicsSettings,
     cli: CliSettings,
     viewer: ViewerSettings,
     body: Vec<Spanned<BodyTable>>,
@@ -182,6 +200,19 @@ fn positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error>
         Err(D::Error::invalid_value(
             Unexpected::Float(number),
             &"a finite number above zero",
+        ))
+    }
+}
+
+/// Reads a number that must be finite and not negative, such as a length that may be zero.
+fn zero_or_positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.is_finite() && number >= 0.0 {
+        Ok(number)
+    } else {
+        Err(D::Error::invalid_value(
+            Unexpected::Float(number),
+            &"a finite number, zero or above",
         ))
     }
 }
@@ -248,6 +279,9 @@ mod tests {
         );
     }
 
+    /// A valid `[physics]` section, with every key.
+    const PHYSICS: &str = "[physics]\nsoftening_length = 0.0\n";
+
     /// A valid `[cli]` section, with every key.
     const CLI: &str = "[cli]\ntotal_steps = 100\nsteps_per_print = 10\ntime_step = 0.1\n";
 
@@ -288,9 +322,9 @@ mod tests {
             .collect()
     }
 
-    /// A scene with the given body text and the valid `[cli]` and `[viewer]` sections after it.
+    /// A scene with the given body text and the valid settings sections after it.
     fn scene_with(body: &str) -> String {
-        format!("{body}{CLI}{VIEWER}")
+        format!("{body}{PHYSICS}{CLI}{VIEWER}")
     }
 
     #[test]
@@ -299,6 +333,12 @@ mod tests {
 
         let scene = load(path).expect("the default scene is valid");
 
+        assert_eq!(
+            scene.physics,
+            PhysicsSettings {
+                softening_length: 0.0,
+            }
+        );
         assert_eq!(
             scene.cli,
             CliSettings {
@@ -367,7 +407,7 @@ mod tests {
     fn scene_needs_a_body() {
         assert_error(&scene_with(""), "missing field `body`");
         assert_error(
-            &format!("body = []\n{CLI}{VIEWER}"),
+            &format!("body = []\n{PHYSICS}{CLI}{VIEWER}"),
             "at least one [[body]]",
         );
     }
@@ -375,8 +415,9 @@ mod tests {
     #[test]
     fn every_section_is_required() {
         let body = body_with("mass = 1");
-        assert_error(&format!("{body}{VIEWER}"), "missing field `cli`");
-        assert_error(&format!("{body}{CLI}"), "missing field `viewer`");
+        assert_error(&format!("{body}{CLI}{VIEWER}"), "missing field `physics`");
+        assert_error(&format!("{body}{PHYSICS}{VIEWER}"), "missing field `cli`");
+        assert_error(&format!("{body}{PHYSICS}{CLI}"), "missing field `viewer`");
     }
 
     #[test]
@@ -395,17 +436,24 @@ mod tests {
     #[test]
     fn every_key_in_each_section_is_required() {
         let body = body_with("mass = 1");
+        for key in keys_of(PHYSICS) {
+            let physics = edit_key(PHYSICS, key, None);
+            assert_error(
+                &format!("{body}{physics}{CLI}{VIEWER}"),
+                &format!("missing field `{key}`"),
+            );
+        }
         for key in keys_of(CLI) {
             let cli = edit_key(CLI, key, None);
             assert_error(
-                &format!("{body}{cli}{VIEWER}"),
+                &format!("{body}{PHYSICS}{cli}{VIEWER}"),
                 &format!("missing field `{key}`"),
             );
         }
         for key in keys_of(VIEWER) {
             let viewer = edit_key(VIEWER, key, None);
             assert_error(
-                &format!("{body}{CLI}{viewer}"),
+                &format!("{body}{PHYSICS}{CLI}{viewer}"),
                 &format!("missing field `{key}`"),
             );
         }
@@ -423,11 +471,15 @@ mod tests {
     fn unknown_keys_in_each_section_are_errors() {
         let body = body_with("mass = 1");
         assert_error(
-            &format!("{body}{CLI}speed = 3\n{VIEWER}"),
+            &format!("{body}{PHYSICS}speed = 3\n{CLI}{VIEWER}"),
             "unknown field `speed`",
         );
         assert_error(
-            &format!("{body}{CLI}{VIEWER}speed = 3\n"),
+            &format!("{body}{PHYSICS}{CLI}speed = 3\n{VIEWER}"),
+            "unknown field `speed`",
+        );
+        assert_error(
+            &format!("{body}{PHYSICS}{CLI}{VIEWER}speed = 3\n"),
             "unknown field `speed`",
         );
     }
@@ -448,7 +500,7 @@ mod tests {
         for value in NOT_POSITIVE_OR_FINITE {
             let cli = edit_key(CLI, "time_step", Some(&format!("time_step = {value}")));
             assert_error(
-                &format!("{body}{cli}{VIEWER}"),
+                &format!("{body}{PHYSICS}{cli}{VIEWER}"),
                 "a finite number above zero",
             );
 
@@ -463,7 +515,7 @@ mod tests {
             ] {
                 let viewer = edit_key(VIEWER, key, Some(&format!("{key} = {value}")));
                 assert_error(
-                    &format!("{body}{CLI}{viewer}"),
+                    &format!("{body}{PHYSICS}{CLI}{viewer}"),
                     "a finite number above zero",
                 );
             }
@@ -471,17 +523,34 @@ mod tests {
     }
 
     #[test]
+    fn softening_length_must_be_finite_and_not_negative() {
+        let body = body_with("mass = 1");
+        let scene = |value: &str| {
+            let line = format!("softening_length = {value}");
+            let physics = edit_key(PHYSICS, "softening_length", Some(&line));
+            format!("{body}{physics}{CLI}{VIEWER}")
+        };
+        for (value, expected) in [("0", 0.0), ("0.1", 0.1)] {
+            let physics = parse(&scene(value)).expect("valid").physics;
+            assert_eq!(physics.softening_length, expected);
+        }
+        for value in ["-0.1", "inf", "nan"] {
+            assert_error(&scene(value), "a finite number, zero or above");
+        }
+    }
+
+    #[test]
     fn steps_per_print_must_be_above_zero() {
         let body = body_with("mass = 1");
         let cli = edit_key(CLI, "steps_per_print", Some("steps_per_print = 0"));
-        assert_error(&format!("{body}{cli}{VIEWER}"), "nonzero");
+        assert_error(&format!("{body}{PHYSICS}{cli}{VIEWER}"), "nonzero");
     }
 
     #[test]
     fn total_steps_must_not_be_negative() {
         let body = body_with("mass = 1");
         let cli = edit_key(CLI, "total_steps", Some("total_steps = -1"));
-        assert_error(&format!("{body}{cli}{VIEWER}"), "-1");
+        assert_error(&format!("{body}{PHYSICS}{cli}{VIEWER}"), "-1");
     }
 
     #[test]
@@ -502,19 +571,19 @@ mod tests {
                 Some(&format!("window_size = {value}")),
             );
             assert_error(
-                &format!("{body}{CLI}{viewer}"),
+                &format!("{body}{PHYSICS}{CLI}{viewer}"),
                 "two finite numbers above zero",
             );
         }
         let viewer = edit_key(VIEWER, "window_size", Some("window_size = 1280"));
-        assert_error(&format!("{body}{CLI}{viewer}"), "invalid type");
+        assert_error(&format!("{body}{PHYSICS}{CLI}{viewer}"), "invalid type");
     }
 
     #[test]
     fn background_is_a_hex_color() {
         let body = body_with("mass = 1");
         let viewer = edit_key(VIEWER, "background", Some("background = \"#FFF\""));
-        assert_error(&format!("{body}{CLI}{viewer}"), "#RRGGBB");
+        assert_error(&format!("{body}{PHYSICS}{CLI}{viewer}"), "#RRGGBB");
     }
 
     #[test]

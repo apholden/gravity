@@ -28,8 +28,9 @@ cargo run --release -- path/to/scene.toml
 
 ## Scene files
 
-A scene is a TOML file. It has a `[cli]` table for the `gravity` binary, a `[viewer]` table for
-`gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene.
+A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the
+`gravity` binary, a `[viewer]` table for `gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene,
+and `grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets.
 
 ```toml
 [[body]]
@@ -44,6 +45,15 @@ color = "#E69F00"
 
 Bodies start at rest. The settings are below. The "Default scene" column gives the values in
 `scene.toml`, which you can change.
+
+`[physics]`, read by both programs:
+
+| Key                | Meaning                                                                | Default scene |
+| ------------------ | ---------------------------------------------------------------------- | ------------- |
+| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for exactly Newtonian gravity, or above. | `0.0` |
+
+Softening stops bodies that nearly collide from being flung away at false speeds, which happens
+when the pull grows too fast for the time step to follow. `grid.toml` uses `0.1`.
 
 `[cli]`, read by `gravity`:
 

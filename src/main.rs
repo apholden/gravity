@@ -30,7 +30,10 @@ fn main() -> ExitCode {
     };
     let cli = scene.cli;
     let entities = scene.bodies.into_iter().map(|body| body.entity).collect();
-    match run(Simulation::new(entities, cli.time_step), &cli) {
+    match run(
+        Simulation::new(entities, cli.time_step, scene.physics.softening_length),
+        &cli,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("gravity: could not write the output: {error}");
