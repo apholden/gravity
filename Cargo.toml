@@ -6,3 +6,6 @@ description = "A simple physics simulation of Newtonian gravity on a multi-body 
 license = "MIT"
 
 [dependencies]
+
+[workspace]
+members = ["viewer", "viewer/shader"]

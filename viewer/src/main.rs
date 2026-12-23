@@ -1,0 +1,440 @@
+//! Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+//!
+//! Each redraw advances the simulation by the real time since the previous frame, scaled by
+//! [`TIME_SCALE`], with one fourth-order Runge-Kutta step. The bodies are drawn as 4 mm dots with
+//! a velocity arrow each. The viewport is fitted to where the bodies start, so the view does not
+//! follow them.
+
+mod renderer;
+mod scene;
+mod viewport;
+
+use std::error::Error;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gravity::entity::Entity;
+use gravity::integrator::rk4_step;
+use gravity::simulation::three_bodies;
+use renderer::Renderer;
+use viewport::Viewport;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+/// Simulated seconds that pass per real second.
+///
+/// The bodies fall together at about 78,000 simulated seconds, and the close encounter after that
+/// throws two of them out of the fixed view. At 1,500 this shows about 52 seconds of motion, which
+/// is the part of the run that stays on screen.
+const TIME_SCALE: f64 = 1_500.0;
+
+/// The longest real gap between frames that is simulated, in seconds.
+///
+/// A longer gap is a pause, not a frame. Some platforms, such as Wayland, block presentation while
+/// the window is hidden without reporting an occlusion. Stepping over such a gap would be one
+/// huge step, so the clock restarts instead.
+const MAX_FRAME_SECONDS: f64 = 1.0;
+
+/// The window's initial width and height, in logical pixels.
+const INITIAL_WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
+
+/// The window title.
+const WINDOW_TITLE: &str = "gravity";
+
+/// Millimetres per inch.
+const MM_PER_INCH: f64 = 25.4;
+
+/// The pixels per inch of a 1x display, which winit uses as the base for its scale factor.
+const BASE_DPI: f64 = 96.0;
+
+/// The command-line help text.
+const USAGE: &str = "\
+Usage: gravity-viewer [OPTIONS]
+
+Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+Close the window or press Escape to exit.
+
+Options:
+  --dpi <number>  The physical pixels per inch of the display. Dots are drawn 4 mm across, so
+                  this makes them exactly that size. Without it, 96 dpi times the window's scale
+                  factor is assumed.
+  -h, --help      Print this help and exit.
+";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    /// Print the help text and exit.
+    Help,
+    /// Open the window with these options.
+    Run(Options),
+}
+
+/// The options for opening the window.
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    /// The physical pixels per inch of the display, if given.
+    dpi: Option<f64>,
+}
+
+/// Parses the arguments after the program name.
+///
+/// Returns a message describing the problem when an argument is unknown, a value is missing, or
+/// the `--dpi` value is not a positive finite number.
+fn parse_args<I>(args: I) -> Result<Command, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let (name, inline_value) = match arg.split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value.to_string())),
+            None => (arg.clone(), None),
+        };
+        match name.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--dpi" => {
+                let value = match inline_value {
+                    Some(value) => value,
+                    None => args
+                        .next()
+                        .ok_or_else(|| "--dpi needs a value, such as --dpi 220".to_string())?,
+                };
+                options.dpi = Some(parse_dpi(&value)?);
+            }
+            _ => return Err(format!("unknown argument '{arg}'")),
+        }
+    }
+    Ok(Command::Run(options))
+}
+
+/// Parses a `--dpi` value, which must be a finite number above zero.
+fn parse_dpi(text: &str) -> Result<f64, String> {
+    let dpi: f64 = text
+        .parse()
+        .map_err(|_| format!("--dpi needs a number, not '{text}'"))?;
+    if dpi.is_finite() && dpi > 0.0 {
+        Ok(dpi)
+    } else {
+        Err(format!(
+            "--dpi must be a finite number above zero, not '{text}'"
+        ))
+    }
+}
+
+/// The physical pixels per millimetre. With a `--dpi` value it is exact; otherwise it is 96 dpi
+/// times the window's scale factor.
+fn pixels_per_mm(scale_factor: f64, dpi: Option<f64>) -> f64 {
+    match dpi {
+        Some(dpi) => dpi / MM_PER_INCH,
+        None => BASE_DPI * scale_factor / MM_PER_INCH,
+    }
+}
+
+/// The window, the renderer and the simulation state.
+struct App {
+    /// The bodies' starting state. The viewport is fitted to it and never moves.
+    initial: Vec<Entity>,
+    /// The bodies as they are now.
+    entities: Vec<Entity>,
+    dpi: Option<f64>,
+    pixels_per_mm: f64,
+    viewport: Option<Viewport>,
+    /// When the previous frame was simulated. `None` after a hidden or zero-sized period, so that
+    /// the hidden time is not simulated as one large step.
+    last_frame: Option<Instant>,
+    occluded: bool,
+    /// The first error that stopped the viewer.
+    error: Option<Box<dyn Error>>,
+    // The renderer is declared before the window so that it is dropped first.
+    renderer: Option<Renderer>,
+    window: Option<Arc<Window>>,
+}
+
+impl App {
+    fn new(dpi: Option<f64>) -> Self {
+        Self {
+            initial: three_bodies(),
+            entities: Vec::new(),
+            dpi,
+            pixels_per_mm: pixels_per_mm(1.0, dpi),
+            viewport: None,
+            last_frame: None,
+            occluded: false,
+            error: None,
+            renderer: None,
+            window: None,
+        }
+    }
+
+    /// Records `error` and asks the event loop to exit.
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: Box<dyn Error>) {
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
+    /// Fits the viewport to the initial bodies and the current window size, and tells the renderer
+    /// that its swapchain must be rebuilt.
+    fn refit(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let size = window.inner_size();
+        self.viewport = Some(Viewport::fit(
+            &self.initial,
+            f64::from(size.width),
+            f64::from(size.height),
+        ));
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.resize();
+        }
+    }
+
+    /// Simulates the elapsed real time, then draws the bodies and asks for the next frame.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let size = window.inner_size();
+        if self.occluded || size.width == 0 || size.height == 0 {
+            // Hidden: nothing to draw, and the clock restarts when the window is visible again.
+            // The redraw is requested by the event that makes the window visible.
+            self.last_frame = None;
+            return;
+        }
+
+        let now = Instant::now();
+        let real_elapsed = self
+            .last_frame
+            .map(|previous| now.duration_since(previous).as_secs_f64());
+        if let Some(dt) = simulated_seconds(real_elapsed) {
+            rk4_step(&mut self.entities, dt);
+        }
+        self.last_frame = Some(now);
+
+        let (Some(renderer), Some(viewport)) = (self.renderer.as_mut(), self.viewport.as_ref())
+        else {
+            return;
+        };
+        let vertices = scene::build(&self.entities, viewport, self.pixels_per_mm);
+        if let Err(error) = renderer.draw(&vertices) {
+            self.fail(event_loop, error);
+            return;
+        }
+        window.request_redraw();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = WindowAttributes::default()
+            .with_title(WINDOW_TITLE)
+            .with_inner_size(LogicalSize::new(
+                INITIAL_WINDOW_SIZE.0,
+                INITIAL_WINDOW_SIZE.1,
+            ));
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => return self.fail(event_loop, Box::new(error)),
+        };
+        self.pixels_per_mm = pixels_per_mm(window.scale_factor(), self.dpi);
+        self.entities = self.initial.clone();
+        match Renderer::new(Arc::clone(&window)) {
+            Ok(renderer) => self.renderer = Some(renderer),
+            Err(error) => return self.fail(event_loop, error),
+        }
+        self.window = Some(window);
+        self.refit();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.teardown();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::Escape),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => event_loop.exit(),
+            WindowEvent::Resized(_) => {
+                self.refit();
+                self.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.pixels_per_mm = pixels_per_mm(scale_factor, self.dpi);
+                self.refit();
+                self.request_redraw();
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if occluded {
+                    // Hidden windows may get no redraw to notice the pause, so restart the clock.
+                    self.last_frame = None;
+                } else {
+                    self.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    /// Drops the renderer and then the window. This runs while the event loop, and so its display
+    /// connection, is still open, which the surface and the swapchain need.
+    fn teardown(&mut self) {
+        self.renderer = None;
+        self.window = None;
+    }
+
+    /// Asks the window for a redraw, when there is one.
+    fn request_redraw(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
+
+/// The simulated seconds to step for a frame that took `real_elapsed` real seconds.
+///
+/// Returns `None` for the first frame, which has no elapsed time, and for a gap longer than
+/// [`MAX_FRAME_SECONDS`], which is a pause. Otherwise the elapsed time is scaled by [`TIME_SCALE`].
+fn simulated_seconds(real_elapsed: Option<f64>) -> Option<f64> {
+    real_elapsed
+        .filter(|&elapsed| elapsed <= MAX_FRAME_SECONDS)
+        .map(|elapsed| elapsed * TIME_SCALE)
+}
+
+fn main() -> ExitCode {
+    let dpi = match parse_args(std::env::args().skip(1)) {
+        Ok(Command::Help) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Run(options)) => options.dpi,
+        Err(message) => {
+            eprintln!("gravity-viewer: {message}");
+            eprintln!("Try 'gravity-viewer --help' for more information.");
+            return ExitCode::from(2);
+        }
+    };
+
+    let event_loop = match EventLoop::new() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            eprintln!("gravity-viewer: could not start the event loop: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut app = App::new(dpi);
+    if let Err(error) = event_loop.run_app(&mut app) {
+        eprintln!("gravity-viewer: the event loop failed: {error}");
+        return ExitCode::FAILURE;
+    }
+    if let Some(error) = app.error.take() {
+        eprintln!("gravity-viewer: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_arguments_runs_with_default_options() {
+        assert_eq!(parse_args(args(&[])), Ok(Command::Run(Options::default())));
+    }
+
+    #[test]
+    fn help_flags_ask_for_help() {
+        assert_eq!(parse_args(args(&["--help"])), Ok(Command::Help));
+        assert_eq!(parse_args(args(&["-h"])), Ok(Command::Help));
+    }
+
+    #[test]
+    fn dpi_takes_a_separate_or_inline_value() {
+        let expected = Ok(Command::Run(Options { dpi: Some(220.0) }));
+        assert_eq!(parse_args(args(&["--dpi", "220"])), expected);
+        assert_eq!(parse_args(args(&["--dpi=220"])), expected);
+    }
+
+    #[test]
+    fn dpi_must_be_a_positive_finite_number() {
+        assert!(parse_args(args(&["--dpi", "0"])).is_err());
+        assert!(parse_args(args(&["--dpi", "-96"])).is_err());
+        assert!(parse_args(args(&["--dpi", "abc"])).is_err());
+        assert!(parse_args(args(&["--dpi", "NaN"])).is_err());
+        assert!(parse_args(args(&["--dpi", "inf"])).is_err());
+    }
+
+    #[test]
+    fn dpi_without_a_value_is_an_error() {
+        assert!(parse_args(args(&["--dpi"])).is_err());
+    }
+
+    #[test]
+    fn unknown_arguments_are_errors() {
+        assert!(parse_args(args(&["--bogus"])).is_err());
+        assert!(parse_args(args(&["extra"])).is_err());
+    }
+
+    #[test]
+    fn first_frame_takes_no_step() {
+        assert_eq!(simulated_seconds(None), None);
+    }
+
+    #[test]
+    fn normal_frame_is_scaled_by_time_scale() {
+        let dt = simulated_seconds(Some(1.0 / 60.0)).expect("a step");
+        assert!((dt - TIME_SCALE / 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn frame_of_exactly_the_limit_is_simulated() {
+        assert_eq!(simulated_seconds(Some(1.0)), Some(TIME_SCALE));
+    }
+
+    #[test]
+    fn longer_gap_is_a_pause_with_no_step() {
+        assert_eq!(simulated_seconds(Some(1.5)), None);
+        assert_eq!(simulated_seconds(Some(120.0)), None);
+    }
+
+    #[test]
+    fn pixels_per_mm_uses_dpi_exactly_when_given() {
+        assert_eq!(pixels_per_mm(2.0, Some(254.0)), 10.0);
+    }
+
+    #[test]
+    fn pixels_per_mm_defaults_to_96_dpi_times_scale_factor() {
+        let expected = 96.0 * 2.0 / 25.4;
+        assert!((pixels_per_mm(2.0, None) - expected).abs() < 1e-12);
+    }
+}
