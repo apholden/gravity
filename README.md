@@ -33,7 +33,8 @@ cargo run --release -- path/to/scene.toml
 
 A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the
 `gravity` binary, a `[viewer]` table for `gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene,
-and `grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets.
+`grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets, and `precession.toml` is
+two neutron-star-like bodies on orbits that show general relativity's precession.
 
 ```toml
 [[body]]
@@ -71,7 +72,19 @@ they hold only while speeds are far below the speed of light `c` and distances a
 
 The correction is about `G * m / (c^2 * r)` of the pull, or `v^2 / c^2` if that is larger. For the
 kilogram masses in `scene.toml` and `grid.toml` that is about 1e-27 to 1e-24, too small to change
-the output. It shows in scenes with masses like those of stars.
+the output. It shows in scenes with masses like those of stars, such as `precession.toml`: two
+bodies of about 1.4 solar masses on elongated orbits, which start 1,100 km apart at their farthest
+points. Under general relativity the long axis of their orbits turns about 10.5 degrees per orbit,
+counterclockwise. The program does not print the angle, so view the scene to see it:
+
+```sh
+cargo run -p gravity-viewer --release -- precession.toml
+```
+
+Set `gravity` to `"newtonian"` in that file and the axis stays still, so the turning comes from the
+correction alone. The bodies reach about 8% of the speed of light at closest approach, so this
+first-order correction is an approximation there; higher orders, which are left out, would change
+the angle somewhat.
 
 ### Program settings
 

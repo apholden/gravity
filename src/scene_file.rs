@@ -405,6 +405,17 @@ mod tests {
     }
 
     #[test]
+    fn repository_scenes_load_and_precession_uses_general_relativity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in [DEFAULT_PATH, "grid.toml", "precession.toml"] {
+            load(root.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+
+        let scene = load(root.join("precession.toml")).expect("the precession scene is valid");
+        assert_eq!(scene.physics.gravity, Gravity::GeneralRelativity);
+    }
+
+    #[test]
     fn missing_file_error_names_the_file() {
         let message = load("no/such/scene.toml").expect_err("no file");
         assert!(message.contains("no/such/scene.toml"), "{message}");

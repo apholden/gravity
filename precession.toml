@@ -1,0 +1,102 @@
+# Two bodies on elongated orbits under general relativity, for showing the precession of an orbit:
+# the settings, then the initial state of the two bodies.
+#
+# Two equal bodies of about 1.4 solar masses, like neutron stars, start 1,100 km apart at their
+# farthest points, on elongated orbits about their centre of mass. Under general relativity, the
+# long axis of the orbits turns about 10.5 degrees per orbit, counterclockwise, the direction the
+# bodies travel. An orbit takes about 0.188 simulated seconds, which is about 4.7 real seconds in
+# the viewer. A quarter turn takes about 40 real seconds.
+#
+# Set gravity to "newtonian" and the axis stays still, so that the turning comes from the
+# correction alone.
+#
+# The bodies reach about 8% of the speed of light at closest approach, so the first post-Newtonian
+# correction is an approximation here. Higher orders, which are left out, would change the angle
+# somewhat.
+#
+# The program's output does not print the angle. The viewer is the way to see it.
+
+# Settings for the physics, which both programs use.
+
+[physics]
+# The law of gravity: "newtonian", or "general-relativity" for the Newtonian pull plus the leading
+# (first post-Newtonian) correction from general relativity.
+#
+# The correction is about G * m / (c^2 * r) of the pull, or v^2 / c^2 if that is larger. That is
+# too small to change the result for kilogram masses, and needs masses like those of stars to show.
+gravity = "general-relativity"
+# Gravity is softened at distances near or below this length, in metres: the pull between two bodies
+# is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
+#
+# Zero gives no softening.
+softening_length = 0.0
+
+# Settings for the `gravity` binary, which prints the state of the bodies.
+
+[cli]
+# The number of steps to simulate.
+total_steps = 20_000
+# The state is printed once every this many steps, plus the initial and final states.
+# Above zero.
+steps_per_print = 100
+# Seconds of simulated time that each Runge-Kutta step advances. Above zero.
+time_step = 0.0001
+
+# Settings for the `gravity-viewer` window, which draws the bodies with Vulkan.
+
+[viewer]
+# Simulated seconds that pass per real second.
+#
+# At 0.04, an orbit takes about 4.7 real seconds, and a quarter turn of the axis about 40.
+time_scale = 0.04
+# The longest real gap between frames that is simulated, in seconds.
+#
+# A longer gap is a pause, not a frame. Some platforms, such as Wayland, block presentation while
+# the window is hidden without reporting an occlusion. Stepping over such a gap would be one huge
+# step, so the clock restarts instead.
+max_frame_seconds = 1.0
+# The window's initial width and height, in logical pixels.
+#
+# The window is square so that the orbits stay in the fixed view, which is fitted to the starting
+# positions, once the axis has turned upright.
+window_size = [800.0, 800.0]
+# The colour the window is cleared to before the bodies are drawn: near black, in sRGB.
+background = "#191921"
+# Diameter of a body's dot, in millimetres.
+dot_diameter_mm = 4.0
+# Simulated seconds that a velocity arrow spans in length.
+#
+# An arrow's tip is where its body would be after this many simulated seconds at its present
+# velocity. At the viewer's time scale of 0.04 simulated seconds per real second, that is about
+# 0.25 real seconds.
+arrow_seconds = 0.01
+# Width of an arrow's shaft, in millimetres.
+arrow_shaft_width_mm = 0.3
+# Length of an arrow's head, in millimetres.
+arrow_head_length_mm = 1.5
+# Width of an arrow's head, in millimetres.
+arrow_head_width_mm = 1.2
+
+# Each [[body]] needs:
+#   mass:     kilograms, above zero
+#   position: [x, y] in metres
+#   color:    "#RRGGBB" in sRGB, used by the viewer
+# and may give:
+#   velocity: [v_x, v_y] in metres per second; the body starts at rest when it is omitted
+#
+# The colors are colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito
+# orange and sky blue.
+#
+# The bodies are printed and drawn in the order given here.
+
+[[body]]
+mass = 2.8e30
+position = [-5.5e5, 0.0]
+velocity = [0.0, -5.8e6]
+color = "#E69F00" # orange
+
+[[body]]
+mass = 2.8e30
+position = [5.5e5, 0.0]
+velocity = [0.0, 5.8e6]
+color = "#56B4E9" # sky blue
