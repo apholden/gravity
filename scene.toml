@@ -71,6 +71,11 @@ arrow_head_width_mm = 1.2
 trail_seconds = 30_000.0
 # Width of a trail, in millimetres. Above zero.
 trail_width_mm = 0.5
+# Optional: the region to show, in metres, with y pointing up. Without it, the view is fitted to the
+# bodies' starting positions. Give min (lower left corner) and max (upper right corner), each as
+# [x, y], with max above min on both axes. The whole region is visible, centred in the window.
+#
+# viewport = { min = [-1.0, -1.0], max = [1.0, 1.0] }
 
 # Each [[body]] needs:
 #   mass:     kilograms, above zero

@@ -114,9 +114,11 @@ the angle somewhat.
 | `arrow_head_width_mm`  | Width of an arrow's head, in millimetres.                                                | `1.2`              |
 | `trail_seconds`        | Simulated seconds that a trail spans, fading to the background. Zero for no trails.      | `30_000.0`         |
 | `trail_width_mm`       | Width of a trail, in millimetres.                                                        | `0.5`              |
+| `viewport`             | Optional region to show, as `{ min = [x, y], max = [x, y] }` in metres. Without it, the view is fitted to the bodies' starting positions. | none |
 
-Both programs require every section and key except a body's `velocity`, and unknown keys are
-errors. The code has no defaults for these settings, so the file must give all of them.
+Both programs require every section and key except a body's `velocity` and the viewer's
+`viewport`, and unknown keys are errors. The code has no defaults for these settings, so the file
+must give every required key.
 
 ## Viewer
 
@@ -157,8 +159,12 @@ What it shows:
   default scene) at its present velocity, which is about 13 real seconds at the default rate.
 - A gap between frames longer than `max_frame_seconds` (one real second in the default scene),
   such as a hidden window, is a pause: the simulation does not advance across it.
-- The view is fitted to the bodies' starting positions, so the positions fill 90% of the window
-  along the tighter axis. The view does not follow the bodies as they move.
+- Without a `viewport` setting, the view is fitted to the bodies' starting positions, so the
+  positions fill 90% of the window along the tighter axis.
+- With `viewport`, the region from `min` to `max` (lower left to upper right, in metres) is centred
+  and fills the window along the tighter axis, so the other axis shows more than the region. The
+  scale is the same on both axes.
+- Neither view follows the bodies as they move.
 
 Close the window or press Escape to exit.
 

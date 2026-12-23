@@ -2,7 +2,7 @@
 //!
 //! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity`
 //! binary, one `[viewer]` table for the Vulkan viewer, and one `[[body]]` table per body. Every key
-//! is required except a body's `velocity`, and unknown keys are errors:
+//! is required except a body's `velocity` and the viewer's `viewport`, and unknown keys are errors:
 //!
 //! ```toml
 //! [physics]
@@ -17,6 +17,7 @@
 //! [viewer]
 //! time_scale = 1_500.0         # simulated seconds per real second
 //! # ... the other viewer keys are listed in ViewerSettings
+//! viewport = { min = [-1.0, -1.0], max = [1.0, 1.0] }  # optional: the region to show, in metres
 //!
 //! [[body]]
 //! mass = 1.0                # kilograms, above zero
@@ -119,6 +120,24 @@ pub struct ViewerSettings {
     /// Width of a trail, in millimetres. Above zero.
     #[serde(deserialize_with = "positive")]
     pub trail_width_mm: f64,
+    /// The region of the plane to show, from the optional `viewport` key. When it is absent, the
+    /// viewer fits the view to the bodies' starting positions instead.
+    #[serde(default, deserialize_with = "viewport")]
+    pub viewport: Option<ViewportBounds>,
+}
+
+/// The region that the viewer shows, from the `viewport` key of `[viewer]`.
+///
+/// `min` is the lower left corner and `max` the upper right corner, in metres with y pointing up.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewportBounds {
+    /// The x and y of the lower left corner, in metres.
+    #[serde(deserialize_with = "viewport_min")]
+    pub min: [f64; 2],
+    /// The x and y of the upper right corner, in metres. Above `min` on both axes.
+    #[serde(deserialize_with = "viewport_max")]
+    pub max: [f64; 2],
 }
 
 /// A body as a scene file describes it.
@@ -263,6 +282,43 @@ fn two_finite_numbers<'de, D: Deserializer<'de>>(
     }
 }
 
+/// Reads the lower left corner of the viewport, which must be two finite numbers.
+fn viewport_min<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "min must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads the upper right corner of the viewport, which must be two finite numbers.
+fn viewport_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "max must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads the optional `viewport`. Its corners are read by [`viewport_min`] and [`viewport_max`];
+/// here `max` must be above `min` on both axes, and the span of each axis must be finite.
+fn viewport<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ViewportBounds>, D::Error> {
+    let bounds = Option::<ViewportBounds>::deserialize(deserializer)?;
+    if let Some(ViewportBounds { min, max }) = &bounds {
+        if !(max[0] > min[0] && max[1] > min[1]) {
+            return Err(D::Error::custom(
+                "viewport max must be greater than min on both axes",
+            ));
+        }
+        if !((max[0] - min[0]).is_finite() && (max[1] - min[1]).is_finite()) {
+            return Err(D::Error::custom(
+                "viewport max - min must be finite on both axes",
+            ));
+        }
+    }
+    Ok(bounds)
+}
+
 /// Reads a window size, which must be exactly two finite numbers above zero: width, then
 /// height.
 ///
@@ -397,6 +453,7 @@ mod tests {
                 arrow_head_width_mm: 1.2,
                 trail_seconds: 30_000.0,
                 trail_width_mm: 0.5,
+                viewport: None,
             }
         );
 
@@ -478,6 +535,95 @@ mod tests {
                 "velocity must be two finite numbers, such as [0.5, 1.0]",
             );
         }
+    }
+
+    /// A one-body scene whose `[viewer]` table has `viewport` appended after its keys.
+    fn scene_with_viewport(viewport: &str) -> String {
+        format!("{}{viewport}", scene_with(&body_with("mass = 1")))
+    }
+
+    #[test]
+    fn viewport_is_none_when_missing() {
+        let viewer = parse(&scene_with(&body_with("mass = 1")))
+            .expect("valid")
+            .viewer;
+
+        assert_eq!(viewer.viewport, None);
+    }
+
+    #[test]
+    fn viewport_is_read_inline_and_as_a_table() {
+        let expected = Some(ViewportBounds {
+            min: [-2.0, -1.5],
+            max: [3.0, 0.5],
+        });
+
+        let inline = "viewport = { min = [-2.0, -1.5], max = [3.0, 0.5] }\n";
+        let viewer = parse(&scene_with_viewport(inline)).expect("valid").viewer;
+        assert_eq!(viewer.viewport, expected);
+
+        let table = "[viewer.viewport]\nmin = [-2.0, -1.5]\nmax = [3.0, 0.5]\n";
+        let viewer = parse(&scene_with_viewport(table)).expect("valid").viewer;
+        assert_eq!(viewer.viewport, expected);
+    }
+
+    #[test]
+    fn viewport_needs_both_corners() {
+        assert_error(
+            &scene_with_viewport("viewport = { max = [1.0, 1.0] }\n"),
+            "missing field `min`",
+        );
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1.0, -1.0] }\n"),
+            "missing field `max`",
+        );
+    }
+
+    #[test]
+    fn viewport_rejects_unknown_keys() {
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1.0, -1.0], max = [1.0, 1.0], top = 2 }\n"),
+            "unknown field `top`",
+        );
+    }
+
+    #[test]
+    fn viewport_corners_must_be_two_finite_numbers() {
+        for value in ["[]", "[1.0]", "[1.0, 2.0, 3.0]", "[inf, 0.0]", "[0.0, nan]"] {
+            let min = format!("viewport = {{ min = {value}, max = [5.0, 5.0] }}\n");
+            assert_error(
+                &scene_with_viewport(&min),
+                "min must be two finite numbers, such as [0.5, 1.0]",
+            );
+            let max = format!("viewport = {{ min = [-5.0, -5.0], max = {value} }}\n");
+            assert_error(
+                &scene_with_viewport(&max),
+                "max must be two finite numbers, such as [0.5, 1.0]",
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_max_must_be_above_min_on_both_axes() {
+        for corners in [
+            "min = [1.0, -1.0], max = [1.0, 1.0]",
+            "min = [-1.0, 1.0], max = [1.0, 1.0]",
+            "min = [2.0, -1.0], max = [1.0, 1.0]",
+            "min = [-1.0, 2.0], max = [1.0, 1.0]",
+        ] {
+            assert_error(
+                &scene_with_viewport(&format!("viewport = {{ {corners} }}\n")),
+                "viewport max must be greater than min on both axes",
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_span_must_be_finite() {
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1e308, -1.0], max = [1e308, 1.0] }\n"),
+            "viewport max - min must be finite on both axes",
+        );
     }
 
     #[test]

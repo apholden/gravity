@@ -13,7 +13,7 @@ Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `fo
 Invariants:
 
 - The order and values of the bodies in the root `scene.toml` are part of the printed output, so change them only with the output. The values in its `[physics]` and `[cli]` sections are part of the printed output too, so change them only with the output.
-- `scene_file` parses with the `toml` and `serde` crates. Every section and key is required except a body's `velocity`, and unknown keys are errors.
+- `scene_file` parses with the `toml` and `serde` crates. Every section and key is required except a body's `velocity` and the `[viewer]` key `viewport`, and unknown keys are errors.
 - The settings live only in the scene file. The code has no defaults for them.
 - `scene_file` rejects masses that are not finite and above zero and bodies that share a position, because `accelerations` would divide by zero.
 - A `softening_length` of zero must give bit-for-bit the unsoftened result, so that the default output does not change.

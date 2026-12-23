@@ -3,7 +3,8 @@
 //! Each redraw advances the simulation by the real time since the previous frame, scaled by the
 //! scene's `time_scale`, with one fourth-order Runge-Kutta step. The bodies are drawn as dots of
 //! the scene's `dot_diameter_mm`, each with a velocity arrow and a trail that fades behind it. The
-//! viewport is fitted to where the bodies start, so the view does not follow them.
+//! viewport is the scene's `viewport` region when it has one, and otherwise is fitted to where the
+//! bodies start. Either way the view does not follow the bodies.
 
 mod renderer;
 mod scene;
@@ -137,7 +138,8 @@ struct App {
     physics: PhysicsSettings,
     /// The settings of the viewer, from the scene file's `[viewer]` table.
     settings: ViewerSettings,
-    /// The bodies' starting state. The viewport is fitted to it and never moves.
+    /// The bodies' starting state. Without a `viewport` setting, the viewport is fitted to it. The
+    /// viewport never follows the bodies.
     initial: Vec<Entity>,
     /// The bodies as they are now.
     entities: Vec<Entity>,
@@ -190,18 +192,18 @@ impl App {
         event_loop.exit();
     }
 
-    /// Fits the viewport to the initial bodies and the current window size, and tells the renderer
-    /// that its swapchain must be rebuilt.
+    /// Sets the viewport to the scene's `viewport` region, or else fits it to the initial bodies,
+    /// for the current window size, and tells the renderer that its swapchain must be rebuilt.
     fn refit(&mut self) {
         let Some(window) = &self.window else {
             return;
         };
         let size = window.inner_size();
-        self.viewport = Some(Viewport::fit(
-            &self.initial,
-            f64::from(size.width),
-            f64::from(size.height),
-        ));
+        let (width, height) = (f64::from(size.width), f64::from(size.height));
+        self.viewport = Some(match &self.settings.viewport {
+            Some(bounds) => Viewport::show(bounds, width, height),
+            None => Viewport::fit(&self.initial, width, height),
+        });
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.resize();
         }
@@ -424,6 +426,7 @@ mod tests {
             arrow_head_width_mm: 1.2,
             trail_seconds: 30_000.0,
             trail_width_mm: 0.5,
+            viewport: None,
         }
     }
 

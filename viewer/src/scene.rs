@@ -391,6 +391,7 @@ mod tests {
             arrow_head_width_mm: 1.2,
             trail_seconds: 30_000.0,
             trail_width_mm: 0.5,
+            viewport: None,
         }
     }
 

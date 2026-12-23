@@ -2,6 +2,7 @@
 //! normalised device coordinates.
 
 use gravity::entity::Entity;
+use gravity::scene_file::ViewportBounds;
 
 /// The fraction of the window that the bodies' bounding box spans along its limiting axis.
 const FILL_FRACTION: f64 = 0.9;
@@ -11,7 +12,8 @@ const FILL_FRACTION: f64 = 0.9;
 /// The scale then makes this extent span [`FILL_FRACTION`] of the smaller window side.
 const FALLBACK_EXTENT_METRES: f64 = 1.0;
 
-/// A mapping from world metres to window pixels, fitted to the bodies' initial positions.
+/// A mapping from world metres to window pixels, fitted to the bodies' initial positions or to
+/// the region that the scene file gives.
 ///
 /// Pixels have their origin at the top left, with y pointing down. The world's y axis points up,
 /// so the mapping flips it.
@@ -45,9 +47,6 @@ impl Viewport {
     /// the same point, the scale makes a 1 m extent span [`FILL_FRACTION`] of the smaller
     /// window side. Bodies with non-finite positions are ignored. The scale is always finite.
     pub fn fit(entities: &[Entity], width: f64, height: f64) -> Self {
-        let width = window_dimension(width);
-        let height = window_dimension(height);
-
         let mut bounds: Option<(f64, f64, f64, f64)> = None;
         for e in entities
             .iter()
@@ -64,18 +63,51 @@ impl Viewport {
             });
         }
         let (min_x, max_x, min_y, max_y) = bounds.unwrap_or((0.0, 0.0, 0.0, 0.0));
+        Self::map_box(min_x, max_x, min_y, max_y, FILL_FRACTION, width, height)
+    }
+
+    /// Shows the region that the scene file's `viewport` gives, in a window of `width` x `height`
+    /// physical pixels.
+    ///
+    /// The region is centred in the window, and the scale is the smaller of the two per-axis
+    /// scales, so that the region spans the whole window along its limiting axis. Both axes use
+    /// the same scale, so the other axis shows more than the region. The region's corners must be
+    /// finite and `max` above `min` on both axes, which `scene_file` checks.
+    pub fn show(bounds: &ViewportBounds, width: f64, height: f64) -> Self {
+        let [min_x, min_y] = bounds.min;
+        let [max_x, max_y] = bounds.max;
+        Self::map_box(min_x, max_x, min_y, max_y, 1.0, width, height)
+    }
+
+    /// The mapping that centres the box from `(min_x, min_y)` to `(max_x, max_y)`, in metres, in
+    /// a window of `width` x `height` pixels. The scale is the smaller of the two per-axis scales,
+    /// so that the box spans `fill` of the window along its limiting axis. An axis with zero
+    /// extent imposes no limit. If neither axis limits the scale, a 1 m extent spans `fill` of the
+    /// smaller window side. The scale is always finite.
+    fn map_box(
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        fill: f64,
+        width: f64,
+        height: f64,
+    ) -> Self {
+        let width = window_dimension(width);
+        let height = window_dimension(height);
+
         let extent_x = max_x - min_x;
         let extent_y = max_y - min_y;
 
         let mut scale = f64::INFINITY;
         if extent_x > 0.0 {
-            scale = scale.min(FILL_FRACTION * width / extent_x);
+            scale = scale.min(fill * width / extent_x);
         }
         if extent_y > 0.0 {
-            scale = scale.min(FILL_FRACTION * height / extent_y);
+            scale = scale.min(fill * height / extent_y);
         }
         if !scale.is_finite() {
-            scale = FILL_FRACTION * width.min(height) / FALLBACK_EXTENT_METRES;
+            scale = fill * width.min(height) / FALLBACK_EXTENT_METRES;
         }
 
         Self {
@@ -283,5 +315,64 @@ mod tests {
         let vp = Viewport::fit(&entities, 800.0, 600.0);
 
         assert!(vp.scale().is_finite());
+    }
+
+    /// The region from (-1, -1) to (1, 1), as the scene file would give it.
+    fn square_region() -> ViewportBounds {
+        ViewportBounds {
+            min: [-1.0, -1.0],
+            max: [1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn region_corners_land_on_window_edges_when_aspect_ratios_match() {
+        let region = ViewportBounds {
+            min: [-2.0, -1.0],
+            max: [2.0, 1.0],
+        };
+        let vp = Viewport::show(&region, 800.0, 400.0);
+
+        assert_eq!(vp.to_pixels(-2.0, -1.0), (0.0, 400.0));
+        assert_eq!(vp.to_pixels(2.0, 1.0), (800.0, 0.0));
+    }
+
+    #[test]
+    fn wide_window_centres_the_region_and_fills_the_height() {
+        let vp = Viewport::show(&square_region(), 1600.0, 400.0);
+
+        // Scale 400 / 2 = 200 px per metre, limited by height, so the region is 400 px wide.
+        assert_close(vp.scale(), 200.0, 1e-9);
+        assert_eq!(vp.to_pixels(-1.0, 1.0), (600.0, 0.0));
+        assert_eq!(vp.to_pixels(1.0, -1.0), (1000.0, 400.0));
+    }
+
+    #[test]
+    fn tall_window_centres_the_region_and_fills_the_width() {
+        let vp = Viewport::show(&square_region(), 400.0, 1600.0);
+
+        assert_close(vp.scale(), 200.0, 1e-9);
+        assert_eq!(vp.to_pixels(-1.0, 1.0), (0.0, 600.0));
+        assert_eq!(vp.to_pixels(1.0, -1.0), (400.0, 1000.0));
+    }
+
+    #[test]
+    fn region_y_axis_is_flipped() {
+        let vp = Viewport::show(&square_region(), 800.0, 600.0);
+
+        let (_, high) = vp.to_pixels(0.0, 0.5);
+        let (_, low) = vp.to_pixels(0.0, -0.5);
+        assert!(
+            high < low,
+            "higher world y must be nearer the top ({high} vs {low})"
+        );
+    }
+
+    #[test]
+    fn zero_window_gives_zero_scale_for_region() {
+        let vp = Viewport::show(&square_region(), 0.0, 0.0);
+
+        assert!(vp.scale().is_finite());
+        assert_eq!(vp.scale(), 0.0);
     }
 }
