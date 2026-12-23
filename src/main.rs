@@ -48,7 +48,7 @@ fn run(mut simulation: Simulation, settings: &CliSettings) -> io::Result<()> {
 
     for step in 0..settings.total_steps {
         simulation.step();
-        if step % settings.steps_per_print.get() == 0 {
+        if step % settings.steps_per_print == 0 {
             writeln!(out, "{}", EntityList(simulation.entities()))?;
         }
     }
