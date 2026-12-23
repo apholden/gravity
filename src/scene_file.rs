@@ -1,7 +1,8 @@
 //! Reading a scene from a TOML scene file: the settings, and the initial bodies.
 //!
-//! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity` binary, one `[viewer]` table for the Vulkan
-//! viewer, and one `[[body]]` table per body. Every key is required, and unknown keys are errors:
+//! A scene file has one `[physics]` table for both programs, one `[cli]` table for the `gravity`
+//! binary, one `[viewer]` table for the Vulkan viewer, and one `[[body]]` table per body. Every key
+//! is required except a body's `velocity`, and unknown keys are errors:
 //!
 //! ```toml
 //! [physics]
@@ -18,9 +19,10 @@
 //! # ... the other viewer keys are listed in ViewerSettings
 //!
 //! [[body]]
-//! mass = 1.0              # kilograms, above zero
-//! position = [-0.5, 0.0]  # x and y in metres
-//! color = "#E69F00"       # sRGB
+//! mass = 1.0                # kilograms, above zero
+//! position = [-0.5, 0.0]    # x and y in metres
+//! velocity = [0.0, 0.5]     # optional: x and y in metres per second, at rest when omitted
+//! color = "#E69F00"         # sRGB
 //! ```
 
 use std::fs;
@@ -116,7 +118,8 @@ pub struct ViewerSettings {
 /// A body as a scene file describes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
-    /// The body's initial state, at rest.
+    /// The body's initial state: its mass and position, and its velocity, which is zero when the
+    /// scene file omits it.
     pub entity: Entity,
     /// The body's colour: red, green and blue in sRGB.
     pub color: [u8; 3],
@@ -150,6 +153,7 @@ pub fn parse(text: &str) -> Result<Scene, String> {
         let BodyTable {
             mass,
             position: [x, y],
+            velocity: [v_x, v_y],
             color,
         } = table.into_inner();
         if bodies.iter().any(|b| b.entity.x == x && b.entity.y == y) {
@@ -158,10 +162,10 @@ pub fn parse(text: &str) -> Result<Scene, String> {
                 "line {line}: another body is already at position [{x}, {y}]"
             ));
         }
-        bodies.push(Body {
-            entity: Entity::new(mass, x, y),
-            color,
-        });
+        let mut entity = Entity::new(mass, x, y);
+        entity.v_x = v_x;
+        entity.v_y = v_y;
+        bodies.push(Body { entity, color });
     }
     Ok(Scene {
         physics: file.physics,
@@ -189,6 +193,9 @@ struct BodyTable {
     mass: f64,
     #[serde(deserialize_with = "position")]
     position: [f64; 2],
+    /// Optional: the body starts at rest when it is omitted.
+    #[serde(default, deserialize_with = "velocity")]
+    velocity: [f64; 2],
     #[serde(deserialize_with = "color")]
     color: [u8; 3],
 }
@@ -221,15 +228,32 @@ fn zero_or_positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D
 }
 
 /// Reads a position, which must be two finite numbers: TOML also has `inf` and `nan`.
+fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "position must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads a velocity in metres per second, which must be two finite numbers, like a position.
+fn velocity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+    two_finite_numbers(
+        deserializer,
+        "velocity must be two finite numbers, such as [0.5, 1.0]",
+    )
+}
+
+/// Reads exactly two finite numbers, or fails with `message`.
 ///
 /// It reads a `Vec` first, because reading a `[f64; 2]` directly ignores any further numbers.
-fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
+fn two_finite_numbers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    message: &str,
+) -> Result<[f64; 2], D::Error> {
     let numbers = Vec::<f64>::deserialize(deserializer)?;
     match numbers[..] {
         [x, y] if x.is_finite() && y.is_finite() => Ok([x, y]),
-        _ => Err(D::Error::custom(
-            "position must be two finite numbers, such as [0.5, 1.0]",
-        )),
+        _ => Err(D::Error::custom(message)),
     }
 }
 
@@ -405,6 +429,34 @@ mod tests {
 
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0].entity, Entity::new(1.0, 1.0, -0.25));
+    }
+
+    #[test]
+    fn velocity_is_read_with_integers_and_negatives() {
+        let text = scene_with(&(body_with("mass = 1") + "velocity = [1, -2.5e-1]\n"));
+        let entity = &parse(&text).expect("valid").bodies[0].entity;
+
+        assert_eq!((entity.v_x, entity.v_y), (1.0, -0.25));
+    }
+
+    #[test]
+    fn velocity_is_zero_when_omitted() {
+        let text = scene_with(&body_with("mass = 1"));
+        let entity = &parse(&text).expect("valid").bodies[0].entity;
+
+        assert_eq!((entity.v_x, entity.v_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn velocity_must_be_two_finite_numbers() {
+        let body = body_with("mass = 1");
+        for value in ["[]", "[1.0]", "[1.0, 2.0, 3.0]", "[inf, 0.0]", "[0.0, nan]"] {
+            let text = scene_with(&format!("{body}velocity = {value}\n"));
+            assert_error(
+                &text,
+                "velocity must be two finite numbers, such as [0.5, 1.0]",
+            );
+        }
     }
 
     #[test]

@@ -68,6 +68,8 @@ arrow_head_width_mm = 1.2
 #   mass:     kilograms, above zero
 #   position: [x, y] in metres
 #   color:    "#RRGGBB" in sRGB, used by the viewer
+# and may give:
+#   velocity: [v_x, v_y] in metres per second; the body starts at rest when it is omitted
 #
 # The colors are colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito
 # orange, sky blue and bluish green.

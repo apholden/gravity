@@ -44,10 +44,11 @@ color = "#E69F00"
 
 - `mass`: kilograms, above zero.
 - `position`: `[x, y]` in metres. No two bodies may share a position.
+- `velocity`: optional, `[v_x, v_y]` in metres per second. Zero when omitted.
 - `color`: `"#RRGGBB"` in sRGB. Only the viewer uses it.
 
-Bodies start at rest. The settings are below. The "Default scene" column gives the values in
-`scene.toml`, which you can change.
+A body with no `velocity` starts at rest. The settings are below. The "Default scene" column gives
+the values in `scene.toml`, which you can change.
 
 `[physics]`, read by both programs:
 
@@ -96,8 +97,8 @@ the output. It shows in scenes with masses like those of stars.
 | `arrow_head_length_mm` | Length of an arrow's head, in millimetres.                                               | `1.5`              |
 | `arrow_head_width_mm`  | Width of an arrow's head, in millimetres.                                                | `1.2`              |
 
-Both programs require every section and key, and unknown keys are errors. The code has no
-defaults for these settings, so the file must give all of them.
+Both programs require every section and key except a body's `velocity`, and unknown keys are
+errors. The code has no defaults for these settings, so the file must give all of them.
 
 ## Viewer
 
