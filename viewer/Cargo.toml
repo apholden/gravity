@@ -2,7 +2,7 @@
 name = "gravity-viewer"
 version = "0.1.0"
 edition = "2021"
-description = "A Vulkan window that shows the three-body gravity simulation"
+description = "A Vulkan window that shows the gravity simulation"
 license = "MIT"
 
 [dependencies]

@@ -1,0 +1,29 @@
+# The initial state of the three-body system that the binaries simulate.
+#
+# The bodies start at rest, placed asymmetrically, so that the system gains angular momentum as it
+# evolves.
+#
+# The colors are colour-blind-safe sRGB colours, readable on a near-black background: Okabe-Ito
+# orange, sky blue and bluish green.
+#
+# Each [[body]] needs:
+#   mass:     kilograms, above zero
+#   position: [x, y] in metres
+#   color:    "#RRGGBB" in sRGB, used by the viewer
+#
+# The bodies are printed and drawn in the order given here.
+
+[[body]]
+mass = 1.0
+position = [-0.5, 0.0]
+color = "#E69F00" # orange
+
+[[body]]
+mass = 1.0
+position = [0.5, 0.0]
+color = "#56B4E9" # sky blue
+
+[[body]]
+mass = 2.0
+position = [0.5, 1.0]
+color = "#009E73" # bluish green

@@ -1,4 +1,4 @@
-//! Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+//! Shows the bodies of a gravity scene file in a window, drawn with Vulkan.
 //!
 //! Each redraw advances the simulation by the real time since the previous frame, scaled by
 //! [`TIME_SCALE`], with one fourth-order Runge-Kutta step. The bodies are drawn as 4 mm dots with
@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
-use gravity::simulation::three_bodies;
+use gravity::scene_file::{self, Body};
 use renderer::Renderer;
 use viewport::Viewport;
 use winit::application::ApplicationHandler;
@@ -28,9 +28,10 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Simulated seconds that pass per real second.
 ///
-/// Two of the bodies pass close to each other at about 77,000 simulated seconds, and the first body
-/// leaves the fixed view at about 125,000. At 1,500 that is about 51 and 83 real seconds, slow
-/// enough to follow and fast enough to see the bodies move from the start.
+/// In the default scene, two of the bodies pass close to each other at about 77,000 simulated
+/// seconds, and the first body leaves the fixed view at about 125,000. At 1,500 that is about 51
+/// and 83 real seconds, slow enough to follow and fast enough to see the bodies move from the
+/// start.
 const TIME_SCALE: f64 = 1_500.0;
 
 /// The longest real gap between frames that is simulated, in seconds.
@@ -54,9 +55,10 @@ const BASE_DPI: f64 = 96.0;
 
 /// The command-line help text.
 const USAGE: &str = "\
-Usage: gravity-viewer [OPTIONS]
+Usage: gravity-viewer [OPTIONS] [scene.toml]
 
-Shows the three bodies of the gravity simulation in a window, drawn with Vulkan.
+Shows the bodies of a gravity scene file in a window, drawn with Vulkan.
+Without a file, it reads scene.toml in the working directory.
 Close the window or press Escape to exit.
 
 Options:
@@ -80,12 +82,14 @@ enum Command {
 struct Options {
     /// The physical pixels per inch of the display, if given.
     dpi: Option<f64>,
+    /// The scene file to read, if given.
+    scene: Option<String>,
 }
 
 /// Parses the arguments after the program name.
 ///
-/// Returns a message describing the problem when an argument is unknown, a value is missing, or
-/// the `--dpi` value is not a positive finite number.
+/// Returns a message describing the problem when an option is unknown, a value is missing, the
+/// `--dpi` value is not a positive finite number, or there is more than one scene file.
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = String>,
@@ -108,7 +112,13 @@ where
                 };
                 options.dpi = Some(parse_dpi(&value)?);
             }
-            _ => return Err(format!("unknown argument '{arg}'")),
+            _ if arg.starts_with('-') => return Err(format!("unknown option '{arg}'")),
+            _ if options.scene.is_some() => {
+                return Err(format!(
+                    "only one scene file can be given, not also '{arg}'"
+                ))
+            }
+            _ => options.scene = Some(arg),
         }
     }
     Ok(Command::Run(options))
@@ -143,6 +153,8 @@ struct App {
     initial: Vec<Entity>,
     /// The bodies as they are now.
     entities: Vec<Entity>,
+    /// The bodies' sRGB colours, in the same order.
+    colors: Vec<[u8; 3]>,
     dpi: Option<f64>,
     pixels_per_mm: f64,
     viewport: Option<Viewport>,
@@ -158,10 +170,15 @@ struct App {
 }
 
 impl App {
-    fn new(dpi: Option<f64>) -> Self {
+    fn new(bodies: Vec<Body>, dpi: Option<f64>) -> Self {
+        let (initial, colors) = bodies
+            .into_iter()
+            .map(|body| (body.entity, body.color))
+            .unzip();
         Self {
-            initial: three_bodies(),
+            initial,
             entities: Vec::new(),
+            colors,
             dpi,
             pixels_per_mm: pixels_per_mm(1.0, dpi),
             viewport: None,
@@ -222,7 +239,7 @@ impl App {
         else {
             return;
         };
-        let vertices = scene::build(&self.entities, viewport, self.pixels_per_mm);
+        let vertices = scene::build(&self.entities, &self.colors, viewport, self.pixels_per_mm);
         if let Err(error) = renderer.draw(&vertices) {
             self.fail(event_loop, error);
             return;
@@ -327,16 +344,26 @@ fn simulated_seconds(real_elapsed: Option<f64>) -> Option<f64> {
 }
 
 fn main() -> ExitCode {
-    let dpi = match parse_args(std::env::args().skip(1)) {
+    let options = match parse_args(std::env::args().skip(1)) {
         Ok(Command::Help) => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Run(options)) => options.dpi,
+        Ok(Command::Run(options)) => options,
         Err(message) => {
             eprintln!("gravity-viewer: {message}");
             eprintln!("Try 'gravity-viewer --help' for more information.");
             return ExitCode::from(2);
+        }
+    };
+
+    let path = options.scene.as_deref().unwrap_or(scene_file::DEFAULT_PATH);
+    let bodies = match scene_file::load(path) {
+        Ok(bodies) => bodies,
+        Err(message) => {
+            eprintln!("gravity-viewer: {message}");
+            eprintln!("Try 'gravity-viewer --help' for more information.");
+            return ExitCode::FAILURE;
         }
     };
 
@@ -347,7 +374,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut app = App::new(dpi);
+    let mut app = App::new(bodies, options.dpi);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("gravity-viewer: the event loop failed: {error}");
         return ExitCode::FAILURE;
@@ -380,7 +407,10 @@ mod tests {
 
     #[test]
     fn dpi_takes_a_separate_or_inline_value() {
-        let expected = Ok(Command::Run(Options { dpi: Some(220.0) }));
+        let expected = Ok(Command::Run(Options {
+            dpi: Some(220.0),
+            scene: None,
+        }));
         assert_eq!(parse_args(args(&["--dpi", "220"])), expected);
         assert_eq!(parse_args(args(&["--dpi=220"])), expected);
     }
@@ -400,9 +430,19 @@ mod tests {
     }
 
     #[test]
-    fn unknown_arguments_are_errors() {
+    fn scene_file_is_a_positional_argument() {
+        let expected = Ok(Command::Run(Options {
+            dpi: Some(220.0),
+            scene: Some("a=b.toml".to_string()),
+        }));
+        assert_eq!(parse_args(args(&["a=b.toml", "--dpi", "220"])), expected);
+        assert_eq!(parse_args(args(&["--dpi=220", "a=b.toml"])), expected);
+    }
+
+    #[test]
+    fn unknown_options_and_extra_files_are_errors() {
         assert!(parse_args(args(&["--bogus"])).is_err());
-        assert!(parse_args(args(&["extra"])).is_err());
+        assert!(parse_args(args(&["a.toml", "b.toml"])).is_err());
     }
 
     #[test]
