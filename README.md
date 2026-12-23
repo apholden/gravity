@@ -8,6 +8,9 @@ runs for 100,000 steps.  It prints the position and velocity of the objects ever
 1,000 steps.  The masses, step size, step count and print interval are the values of the default
 scene in `scene.toml`, and can be changed there. See [Scene files](#scene-files).
 
+A scene can use general relativity instead of Newtonian gravity: see
+[General relativity](#general-relativity).
+
 Using this, I was able to observe the velocities change direction over time,
 implying that 3 bodies, placed in an asymetric pattern, is enough to introduce
 angular momentum.
@@ -50,10 +53,26 @@ Bodies start at rest. The settings are below. The "Default scene" column gives t
 
 | Key                | Meaning                                                                | Default scene |
 | ------------------ | ---------------------------------------------------------------------- | ------------- |
-| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for exactly Newtonian gravity, or above. | `0.0` |
+| `gravity`          | The law of gravity: `"newtonian"` or `"general-relativity"`.           | `"newtonian"` |
+| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for no softening, or above. | `0.0` |
 
 Softening stops bodies that nearly collide from being flung away at false speeds, which happens
 when the pull grows too fast for the time step to follow. `grid.toml` uses `0.1`.
+
+### General relativity
+
+General relativity has no exact solution for several bodies, so `gravity = "general-relativity"`
+adds its leading correction, the first post-Newtonian order, to the Newtonian pull. It uses the
+Einstein-Infeld-Hoffmann equations, which are also used for the orbits of the planets. They give
+effects such as the precession of orbits. They do not give black holes or gravitational waves, and
+they hold only while speeds are far below the speed of light `c` and distances are far above
+`G * m / c^2` (about 1.5 km for the Sun).
+
+The correction is about `G * m / (c^2 * r)` of the pull, or `v^2 / c^2` if that is larger. For the
+kilogram masses in `scene.toml` and `grid.toml` that is about 1e-27 to 1e-24, too small to change
+the output. It shows in scenes with masses like those of stars.
+
+### Program settings
 
 `[cli]`, read by `gravity`:
 
@@ -138,7 +157,7 @@ cargo test --workspace
 The `gravity` library and binary:
 
 - `entity`: the `Entity` body (mass, position, velocity).
-- `physics`: the gravitational constant and the pairwise accelerations.
+- `physics`: the physical constants and the accelerations under each law of gravity.
 - `integrator`: the 4th-order Runge-Kutta step that advances all entities.
 - `simulation`: the `Simulation` that steps all entities through the integrator.
 - `scene_file`: the reader for TOML scene files: the `[cli]` and `[viewer]` settings and the bodies.

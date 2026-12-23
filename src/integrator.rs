@@ -1,7 +1,7 @@
 //! Advancing bodies through time with the classical fourth-order Runge-Kutta method.
 
 use crate::entity::Entity;
-use crate::physics::accelerations;
+use crate::physics::Gravity;
 
 /// Weight of the half-step stages in the Runge-Kutta stage states.
 const HALF: f64 = 0.5;
@@ -45,37 +45,38 @@ fn weighted_sum(k1: &[Vec2], k2: &[Vec2], k3: &[Vec2], k4: &[Vec2]) -> Vec<Vec2>
 /// method.
 ///
 /// Each body's state is its position and velocity, and the derivative of that state is its
-/// velocity together with the gravitational acceleration from [`accelerations`]. Four slopes
+/// velocity together with the acceleration from [`Gravity::accelerations`]. Four slopes
 /// are evaluated, at the start, twice at the midpoint, and at the end of the step. The new state
 /// is the start state plus `dt / 6` times the weighted average of the slopes.
 ///
-/// The slopes are evaluated at the positions given by the stages, so the mass of each body is
+/// The slopes are evaluated at the positions and velocities given by the stages, so the mass of each body is
 /// the only property taken from the entities; their current positions and velocities are the
 /// starting state.
 ///
-/// `softening_length` is passed to [`accelerations`]. Zero gives Newton's law.
-pub fn rk4_step(entities: &mut [Entity], dt: f64, softening_length: f64) {
+/// `gravity` is the law that the bodies follow, and `softening_length` softens it at short range.
+/// Zero gives no softening.
+pub fn rk4_step(entities: &mut [Entity], dt: f64, gravity: Gravity, softening_length: f64) {
     let pos0: Vec<Vec2> = entities.iter().map(|e| (e.x, e.y)).collect();
     let vel0: Vec<Vec2> = entities.iter().map(|e| (e.v_x, e.v_y)).collect();
     let half = dt * HALF;
 
     // Stage 1: slopes at the starting state.
-    let acc1 = accelerations(entities, &pos0, softening_length);
+    let acc1 = gravity.accelerations(entities, &pos0, &vel0, softening_length);
 
     // Stage 2: slopes at the midpoint, reached with the stage 1 slopes.
     let pos1 = offset(&pos0, half, &vel0);
     let vel1 = offset(&vel0, half, &acc1);
-    let acc2 = accelerations(entities, &pos1, softening_length);
+    let acc2 = gravity.accelerations(entities, &pos1, &vel1, softening_length);
 
     // Stage 3: slopes at the midpoint, reached with the stage 2 slopes.
     let pos2 = offset(&pos0, half, &vel1);
     let vel2 = offset(&vel0, half, &acc2);
-    let acc3 = accelerations(entities, &pos2, softening_length);
+    let acc3 = gravity.accelerations(entities, &pos2, &vel2, softening_length);
 
     // Stage 4: slopes at the end of the step, reached with the stage 3 slopes.
     let pos3 = offset(&pos0, dt, &vel2);
     let vel3 = offset(&vel0, dt, &acc3);
-    let acc4 = accelerations(entities, &pos3, softening_length);
+    let acc4 = gravity.accelerations(entities, &pos3, &vel3, softening_length);
 
     // Combine the slopes: state + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4).
     let pos_slope = weighted_sum(&vel0, &vel1, &vel2, &vel3);
@@ -94,7 +95,7 @@ pub fn rk4_step(entities: &mut [Entity], dt: f64, softening_length: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::G;
+    use crate::physics::{C, G};
 
     /// Asserts that `actual` is within an absolute tolerance of `expected`.
     fn assert_near(actual: f64, expected: f64, tolerance: f64) {
@@ -163,7 +164,7 @@ mod tests {
         let (mut bodies, omega) = circular_pair(m, r);
         let dt = t_end / steps as f64;
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt, 0.0);
+            rk4_step(&mut bodies, dt, Gravity::Newtonian, 0.0);
         }
         let angle = omega * t_end;
         let (expected_x, expected_y) = (r * angle.cos(), r * angle.sin());
@@ -183,7 +184,7 @@ mod tests {
         let steps = 500;
 
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt, 0.0);
+            rk4_step(&mut bodies, dt, Gravity::Newtonian, 0.0);
         }
 
         let t = dt * steps as f64;
@@ -202,7 +203,7 @@ mod tests {
         let dt = 0.01;
 
         for _ in 0..50 {
-            rk4_step(&mut bodies, dt, 0.0);
+            rk4_step(&mut bodies, dt, Gravity::Newtonian, 0.0);
             let [left, right] = bodies.as_slice() else {
                 panic!("expected two bodies");
             };
@@ -230,7 +231,7 @@ mod tests {
         let mut bodies = vec![Entity::new(m, 0.0, 0.0), Entity::new(m, 1.0, 0.0)];
         let dt = 0.01;
 
-        rk4_step(&mut bodies, dt, 0.0);
+        rk4_step(&mut bodies, dt, Gravity::Newtonian, 0.0);
 
         let expected_v = dt + 2.0 * dt.powi(3) / 3.0;
         let expected_x = dt * dt / 2.0 + dt.powi(4) / 6.0;
@@ -268,7 +269,7 @@ mod tests {
         let (p_x_0, p_y_0) = momentum(&bodies);
         let mut max_energy_error: f64 = 0.0;
         for _ in 0..steps {
-            rk4_step(&mut bodies, dt, 0.0);
+            rk4_step(&mut bodies, dt, Gravity::Newtonian, 0.0);
             max_energy_error =
                 max_energy_error.max(((energy(&bodies) - energy_0) / energy_0).abs());
         }
@@ -294,10 +295,123 @@ mod tests {
         );
     }
 
+    /// The angle that the periapsis of a two-body orbit turns through in one revolution.
+    ///
+    /// The bodies have `G * m / c^2` of `length_a` and `length_b` metres. The orbit has a
+    /// semi-latus rectum of 1 m and an eccentricity of 0.5, and starts at periapsis on the x axis.
+    fn precession(length_a: f64, length_b: f64, gravity: Gravity) -> f64 {
+        let total = length_a + length_b;
+        let distance = 1.0 / 1.5;
+        let speed = C * total.sqrt() * 1.5;
+        let body = |length: f64, share: f64| {
+            let mut body = Entity::new(length * C * C / G, share * distance, 0.0);
+            body.v_y = share * speed;
+            body
+        };
+        let mut bodies = vec![
+            body(length_a, length_b / total),
+            body(length_b, -length_a / total),
+        ];
+
+        let period = 2.0 * std::f64::consts::PI * (1.0_f64 / 0.75).powf(1.5) / (C * total.sqrt());
+        let steps_per_orbit = 10_000;
+        let dt = period / f64::from(steps_per_orbit);
+
+        // The distance is shortest where x . v turns from negative to positive.
+        let mut previous = (0.0, 0.0);
+        for step in 0..2 * steps_per_orbit {
+            rk4_step(&mut bodies, dt, gravity, 0.0);
+            let (x, y) = (bodies[0].x - bodies[1].x, bodies[0].y - bodies[1].y);
+            let (v_x, v_y) = (bodies[0].v_x - bodies[1].v_x, bodies[0].v_y - bodies[1].v_y);
+            let radial = x * v_x + y * v_y;
+            let angle = y.atan2(x);
+            if step > 0 && previous.0 < 0.0 && radial >= 0.0 {
+                let fraction = previous.0 / (previous.0 - radial);
+                return previous.1 + fraction * (angle - previous.1);
+            }
+            previous = (radial, angle);
+        }
+        panic!("the orbit did not return to periapsis");
+    }
+
+    #[test]
+    fn relativistic_orbits_precess_by_the_known_angle() {
+        // General relativity turns the periapsis by 6 pi G M / (c^2 p) per revolution, where M is
+        // the total mass and p the semi-latus rectum, whatever the ratio of the masses.
+        let expected = 6.0 * std::f64::consts::PI * 1e-5;
+        for (a, b) in [(1e-5, 1e-15), (5e-6, 5e-6), (2.5e-6, 7.5e-6)] {
+            assert_relative(precession(a, b, Gravity::GeneralRelativity), expected, 1e-3);
+            assert_near(precession(a, b, Gravity::Newtonian), 0.0, 1e-3 * expected);
+        }
+    }
+
+    /// Total momentum to first post-Newtonian order, with softening length `s`.
+    fn relativistic_momentum(entities: &[Entity], s: f64) -> (f64, f64) {
+        let mut total = (0.0, 0.0);
+        for (i, a) in entities.iter().enumerate() {
+            let mut factor = 1.0 + 0.5 * (a.v_x * a.v_x + a.v_y * a.v_y) / (C * C);
+            for (j, b) in entities.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let (x, y) = (a.x - b.x, a.y - b.y);
+                let r_squared = x * x + y * y + s * s;
+                let half_potential = 0.5 * G * b.mass() / r_squared.sqrt() / (C * C);
+                factor -= half_potential;
+                let along = a.mass() * half_potential * (x * a.v_x + y * a.v_y) / r_squared;
+                total.0 -= along * x;
+                total.1 -= along * y;
+            }
+            total.0 += a.mass() * a.v_x * factor;
+            total.1 += a.mass() * a.v_y * factor;
+        }
+        total
+    }
+
+    #[test]
+    fn relativistic_momentum_of_three_bodies_is_conserved() {
+        // The Newtonian momentum drifts by terms of order 1 / c^2. The relativistic momentum
+        // cancels them, so it drifts far less. This covers the terms that need a third body.
+        for softening_length in [0.0, 0.3] {
+            let body = |length: f64, x, y, v_x: f64, v_y: f64| {
+                let mut body = Entity::new(length * C * C / G, x, y);
+                body.v_x = v_x * C;
+                body.v_y = v_y * C;
+                body
+            };
+            let mut bodies = vec![
+                body(1e-6, 0.0, 0.0, 2e-4, -5e-4),
+                body(2e-6, 1.0, 0.2, 3e-4, 9e-4),
+                body(3e-6, -0.3, 1.1, -7e-4, 1e-4),
+            ];
+            let newtonian_0 = momentum(&bodies);
+            let relativistic_0 = relativistic_momentum(&bodies, softening_length);
+            for _ in 0..1_000 {
+                rk4_step(
+                    &mut bodies,
+                    0.5 / C,
+                    Gravity::GeneralRelativity,
+                    softening_length,
+                );
+            }
+
+            let drift = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+            let newtonian = drift(momentum(&bodies), newtonian_0);
+            let relativistic = drift(
+                relativistic_momentum(&bodies, softening_length),
+                relativistic_0,
+            );
+            assert!(
+                relativistic < 1e-3 * newtonian,
+                "momentum drifted by {relativistic}, against {newtonian} for the Newtonian sum"
+            );
+        }
+    }
+
     #[test]
     fn empty_system_steps_without_panicking() {
         let mut bodies: Vec<Entity> = Vec::new();
-        rk4_step(&mut bodies, 0.1, 0.0);
+        rk4_step(&mut bodies, 0.1, Gravity::Newtonian, 0.0);
         assert!(bodies.is_empty());
     }
 }

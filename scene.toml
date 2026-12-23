@@ -7,10 +7,16 @@
 # Settings for the physics, which both programs use.
 
 [physics]
+# The law of gravity: "newtonian", or "general-relativity" for the Newtonian pull plus the leading
+# (first post-Newtonian) correction from general relativity.
+#
+# The correction is about G * m / (c^2 * r) of the pull, or v^2 / c^2 if that is larger. That is
+# too small to change the result for kilogram masses, and needs masses like those of stars to show.
+gravity = "newtonian"
 # Gravity is softened at distances near or below this length, in metres: the pull between two bodies
 # is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
 #
-# Zero gives exactly Newtonian gravity.
+# Zero gives no softening.
 softening_length = 0.0
 
 # Settings for the `gravity` binary, which prints the state of the bodies.

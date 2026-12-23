@@ -1,10 +1,10 @@
 # src
 
-Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` and `scene_file` depend on `entity`.
+Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `format` and `scene_file` depend on `entity`, and `scene_file` on `physics` for `Gravity`.
 
 - `entity.rs`: `Entity` (fixed mass, public position and velocity).
-- `physics.rs`: `G` and `accelerations`, which returns the pairwise gravitational acceleration of each body from the masses, the given positions and the softening length.
-- `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `physics::accelerations`.
+- `physics.rs`: `G`, `C` and `Gravity`, the law that the scene file selects. `Gravity::accelerations` calls one of two functions. `relativistic_accelerations` adds the first post-Newtonian (Einstein-Infeld-Hoffmann) correction, which also depends on the velocities. `accelerations` returns the pairwise Newtonian acceleration of each body from the masses, the given positions and the softening length.
+- `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `Gravity::accelerations` at each stage's positions and velocities.
 - `simulation.rs`: `Simulation::step`, which calls `rk4_step`.
 - `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `physics` (the `[physics]` settings, which both programs use), `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position and colour). `main.rs` and the viewer both use it.
 - `format.rs`: `format_real`, and `Display` for `Entity` and `EntityList`.

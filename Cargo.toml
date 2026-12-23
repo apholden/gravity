@@ -2,7 +2,7 @@
 name = "gravity"
 version = "0.1.0"
 edition = "2021"
-description = "A simple physics simulation of Newtonian gravity on a multi-body system"
+description = "A simple physics simulation of Newtonian or relativistic gravity on a multi-body system"
 license = "MIT"
 
 [dependencies]

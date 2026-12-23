@@ -1,6 +1,6 @@
 # gravity
 
-Simulates the bodies in a TOML scene file (three by default) under mutual Newtonian gravity in 2D, integrated with 4th-order Runge-Kutta. The default scene prints their state every 1,000 of 100,000 steps of 0.1 s; these values are settings in its `[cli]` section, as the viewer's are in `[viewer]`.
+Simulates the bodies in a TOML scene file (three by default) under mutual gravity in 2D, Newtonian or (to first post-Newtonian order) general relativity, integrated with 4th-order Runge-Kutta. The default scene prints their state every 1,000 of 100,000 steps of 0.1 s; these values are settings in its `[cli]` section, as the viewer's are in `[viewer]`.
 
 ## Commands
 

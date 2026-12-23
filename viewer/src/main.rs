@@ -224,7 +224,12 @@ impl App {
             self.settings.time_scale,
             self.settings.max_frame_seconds,
         ) {
-            rk4_step(&mut self.entities, dt, self.physics.softening_length);
+            rk4_step(
+                &mut self.entities,
+                dt,
+                self.physics.gravity,
+                self.physics.softening_length,
+            );
         }
         self.last_frame = Some(now);
 

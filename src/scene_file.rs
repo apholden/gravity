@@ -5,7 +5,8 @@
 //!
 //! ```toml
 //! [physics]
-//! softening_length = 0.0       # metres, zero for exactly Newtonian gravity
+//! gravity = "newtonian"        # or "general-relativity"
+//! softening_length = 0.0       # metres, zero for no softening
 //!
 //! [cli]
 //! total_steps = 100_000        # steps to simulate
@@ -31,6 +32,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::entity::Entity;
+use crate::physics::Gravity;
 
 /// The scene file that the binaries read when none is given, relative to the working directory.
 pub const DEFAULT_PATH: &str = "scene.toml";
@@ -52,9 +54,10 @@ pub struct Scene {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhysicsSettings {
+    /// The law of gravity that the bodies follow.
+    pub gravity: Gravity,
     /// The distance below which gravity is softened, in metres: see
-    /// [`accelerations`](crate::physics::accelerations). Zero, for exactly Newtonian gravity, or
-    /// above.
+    /// [`accelerations`](crate::physics::accelerations). Zero, for no softening, or above.
     #[serde(deserialize_with = "zero_or_positive")]
     pub softening_length: f64,
 }
@@ -280,7 +283,7 @@ mod tests {
     }
 
     /// A valid `[physics]` section, with every key.
-    const PHYSICS: &str = "[physics]\nsoftening_length = 0.0\n";
+    const PHYSICS: &str = "[physics]\ngravity = \"newtonian\"\nsoftening_length = 0.0\n";
 
     /// A valid `[cli]` section, with every key.
     const CLI: &str = "[cli]\ntotal_steps = 100\nsteps_per_print = 10\ntime_step = 0.1\n";
@@ -336,6 +339,7 @@ mod tests {
         assert_eq!(
             scene.physics,
             PhysicsSettings {
+                gravity: Gravity::Newtonian,
                 softening_length: 0.0,
             }
         );
@@ -520,6 +524,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gravity_is_newtonian_or_general_relativity() {
+        let body = body_with("mass = 1");
+        let scene = |value: &str| {
+            let physics = edit_key(PHYSICS, "gravity", Some(&format!("gravity = {value}")));
+            format!("{body}{physics}{CLI}{VIEWER}")
+        };
+        for (value, expected) in [
+            ("\"newtonian\"", Gravity::Newtonian),
+            ("\"general-relativity\"", Gravity::GeneralRelativity),
+        ] {
+            let physics = parse(&scene(value)).expect("valid").physics;
+            assert_eq!(physics.gravity, expected);
+        }
+        assert_error(
+            &scene("\"einstein\""),
+            "`newtonian` or `general-relativity`",
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! A simple simulation of Newtonian gravity acting on multiple bodies in 2D.
+//! A simple simulation of gravity, Newtonian or relativistic, acting on multiple bodies in 2D.
 //!
 //! - [`entity`]: a body's state: its mass, position and velocity.
 //! - [`physics`]: the gravitational acceleration between bodies.
