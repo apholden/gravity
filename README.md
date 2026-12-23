@@ -1,7 +1,7 @@
 # gravity
 A simple physics simulation to observe the effect of Newtonian gravity on a multi-body simulation
 
-In its current form, it places 3 stationary masses in a 2 x 1 meter space and
+In its current form, it places 3 stationary masses in a 1 x 1 meter space and
 simulates Newtonian gravity to accelerate them toward each other.  The simulation
 takes 100-millisecond steps, integrated with the 4th-order Runge-Kutta method, and
 runs for 100,000 steps.  It prints the position and velocity of the objects every
@@ -44,9 +44,9 @@ What it shows:
 - Each body is a dot 4 mm across, in its own colour.
 - Each body has a fine arrow for its velocity. The arrow starts at the dot's rim and points in
   the direction of travel.
-- The simulation advances at 1,500 simulated seconds per real second. The bodies fall together
-  at about 78,000 simulated seconds, and a close encounter after that throws two of them out of
-  the fixed view, so this rate shows about 52 seconds of motion that stays on screen.
+- The simulation advances at 1,500 simulated seconds per real second. Two of the
+  bodies pass close to each other at about 77,000 simulated seconds, 51 real seconds in, and
+  the first body leaves the fixed view after about 83 real seconds.
 - An arrow's tip is where the body would be after 20,000 simulated seconds at its present
   velocity, which is about 13 real seconds at this rate.
 - A gap of more than one real second between frames, such as a hidden window, is a pause: the

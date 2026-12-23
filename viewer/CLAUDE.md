@@ -37,7 +37,7 @@ cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 - `Viewport::fit` uses only the initial bodies and the window size. It never follows the moving bodies, and it is refitted only on resize.
 - `scene::build` draws in pixels and converts to NDC through `Viewport::to_ndc`. Dots come before arrows, so no dot hides an arrow.
 - Dots are 4 mm across: the physical pixels per millimetre come from `--dpi`, or from 96 dpi times the scale factor by default.
-- The simulation advances at `TIME_SCALE` (1,500 simulated seconds per real second), so the bodies stay in the fixed view for about 52 simulated seconds. A real gap between frames longer than `MAX_FRAME_SECONDS` (1 s) is a pause: no step is taken and the clock restarts. Hidden windows also restart the clock.
+- The simulation advances at `TIME_SCALE` (1,500 simulated seconds per real second), so all the bodies stay in the fixed view for about 83 real seconds. A real gap between frames longer than `MAX_FRAME_SECONDS` (1 s) is a pause: no step is taken and the clock restarts. Hidden windows also restart the clock.
 - `ARROW_SECONDS` sets arrow length: speed times `ARROW_SECONDS` times the viewport scale, so the tip is where the body would be after 20,000 simulated seconds. Arrows are drawn in the body's colour.
 - `ash` uses its default `loaded` feature, so `libvulkan` is opened at run time and the build needs no Vulkan SDK.
 - Every `unsafe` block has a `// SAFETY:` comment. The renderer waits for device idle before destroying anything, and it destroys the surface before the window.

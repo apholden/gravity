@@ -9,9 +9,9 @@ use crate::integrator::rk4_step;
 /// as it evolves.
 pub fn three_bodies() -> Vec<Entity> {
     vec![
-        Entity::new(1.0, -1.0, 0.0),
-        Entity::new(1.0, 1.0, 0.0),
-        Entity::new(2.0, 1.0, 1.0),
+        Entity::new(1.0, -0.5, 0.0),
+        Entity::new(1.0, 0.5, 0.0),
+        Entity::new(2.0, 0.5, 1.0),
     ]
 }
 
@@ -181,9 +181,9 @@ mod tests {
         let [a, b, c] = bodies.as_slice() else {
             panic!("expected three bodies, got {}", bodies.len());
         };
-        assert_eq!((a.mass(), a.x, a.y), (1.0, -1.0, 0.0));
-        assert_eq!((b.mass(), b.x, b.y), (1.0, 1.0, 0.0));
-        assert_eq!((c.mass(), c.x, c.y), (2.0, 1.0, 1.0));
+        assert_eq!((a.mass(), a.x, a.y), (1.0, -0.5, 0.0));
+        assert_eq!((b.mass(), b.x, b.y), (1.0, 0.5, 0.0));
+        assert_eq!((c.mass(), c.x, c.y), (2.0, 0.5, 1.0));
         for body in &bodies {
             assert_eq!((body.v_x, body.v_y), (0.0, 0.0));
         }

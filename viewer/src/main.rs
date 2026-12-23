@@ -28,9 +28,9 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Simulated seconds that pass per real second.
 ///
-/// The bodies fall together at about 78,000 simulated seconds, and the close encounter after that
-/// throws two of them out of the fixed view. At 1,500 this shows about 52 seconds of motion, which
-/// is the part of the run that stays on screen.
+/// Two of the bodies pass close to each other at about 77,000 simulated seconds, and the first body
+/// leaves the fixed view at about 125,000. At 1,500 that is about 51 and 83 real seconds, slow
+/// enough to follow and fast enough to see the bodies move from the start.
 const TIME_SCALE: f64 = 1_500.0;
 
 /// The longest real gap between frames that is simulated, in seconds.
