@@ -81,6 +81,9 @@ counterclockwise. The program does not print the angle, so view the scene to see
 cargo run -p gravity-viewer --release -- precession.toml
 ```
 
+The trails show the turning. Each trail spans four orbits, so the four loops that it draws are
+offset from one another by the turn of the long axis.
+
 Set `gravity` to `"newtonian"` in that file and the axis stays still, so the turning comes from the
 correction alone. The bodies reach about 8% of the speed of light at closest approach, so this
 first-order correction is an approximation there; higher orders, which are left out, would change
@@ -109,6 +112,8 @@ the angle somewhat.
 | `arrow_shaft_width_mm` | Width of an arrow's shaft, in millimetres.                                               | `0.3`              |
 | `arrow_head_length_mm` | Length of an arrow's head, in millimetres.                                               | `1.5`              |
 | `arrow_head_width_mm`  | Width of an arrow's head, in millimetres.                                                | `1.2`              |
+| `trail_seconds`        | Simulated seconds that a trail spans, fading to the background. Zero for no trails.      | `30_000.0`         |
+| `trail_width_mm`       | Width of a trail, in millimetres.                                                        | `0.5`              |
 
 Both programs require every section and key except a body's `velocity`, and unknown keys are
 errors. The code has no defaults for these settings, so the file must give all of them.
@@ -141,6 +146,9 @@ What it shows:
   scene file.
 - Each body has a fine arrow for its velocity. The arrow starts at the dot's rim and points in
   the direction of travel.
+- Each body has a trail behind it: its path over the last `trail_seconds` simulated seconds (30,000
+  in the default scene, about 20 real seconds), `trail_width_mm` wide, fading from the body's colour
+  to the background. The trails are drawn under the dots and arrows.
 - The simulation advances at `time_scale` simulated seconds per real second (1,500 in the default
   scene). In the default scene, two of the bodies pass close to each other at about 77,000
   simulated seconds, 51 real seconds in, and the first body leaves the fixed view after about
@@ -182,7 +190,8 @@ The `gravity-viewer` package in `viewer/`:
 
 - `main.rs`: the window and event loop, the `[viewer]` settings and the command-line options.
 - `renderer.rs`: the Vulkan renderer, which draws a vertex list each frame.
-- `scene.rs`: the triangles for the dots and velocity arrows.
+- `scene.rs`: the triangles for the trails, dots and velocity arrows.
+- `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
 - `viewport.rs`: the mapping from metres to pixels and to Vulkan coordinates.
 - `shader/`: the shader crate, written with rust-gpu. Its compiled output is `src/shader.spv`,
   which is committed so that a normal build needs only stable Rust. After any shader change,

@@ -1,8 +1,10 @@
-//! Builds the triangles that draw the bodies: a dot for each body and an arrow for its velocity.
+//! Builds the triangles that draw the bodies: a fading trail behind each, a dot for each body and an
+//! arrow for its velocity.
 
 use gravity::entity::Entity;
 use gravity::scene_file::ViewerSettings;
 
+use crate::trails::{TrailSample, Trails};
 use crate::viewport::Viewport;
 
 /// Number of triangles that make up a dot's rim.
@@ -37,19 +39,28 @@ pub fn linear_rgb(srgb: [u8; 3]) -> [f32; 3] {
     srgb.map(|c| srgb_to_linear(f64::from(c) / 255.0) as f32)
 }
 
-/// Appends one triangle to `out`, given its corners in pixels.
+/// Appends one triangle to `out`, given its corners in pixels, each with its own colour.
+fn push_coloured_triangle(
+    out: &mut Vec<Vertex>,
+    viewport: &Viewport,
+    corners: [((f64, f64), [f32; 3]); 3],
+) {
+    for (corner, color) in corners {
+        out.push(Vertex {
+            position: viewport.to_ndc(corner),
+            color,
+        });
+    }
+}
+
+/// Appends one triangle to `out`, given its corners in pixels, all in one colour.
 fn push_triangle(
     out: &mut Vec<Vertex>,
     viewport: &Viewport,
     corners: [(f64, f64); 3],
     color: [f32; 3],
 ) {
-    for corner in corners {
-        out.push(Vertex {
-            position: viewport.to_ndc(corner),
-            color,
-        });
-    }
+    push_coloured_triangle(out, viewport, corners.map(|corner| (corner, color)));
 }
 
 /// Appends a filled circle of `radius` pixels around `centre` as a triangle list.
@@ -69,6 +80,96 @@ fn push_dot(
     };
     for i in 0..DOT_SEGMENTS {
         push_triangle(out, viewport, [centre, rim(i), rim(i + 1)], color);
+    }
+}
+
+/// The colour of a trail at `age` simulated seconds: the body's colour at age zero, blending
+/// linearly towards `background` at `seconds` and older. Blending is done in linear RGB.
+fn trail_color(body: [f32; 3], background: [f32; 3], age: f64, seconds: f64) -> [f32; 3] {
+    let t = if seconds > 0.0 {
+        (age / seconds).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
+    std::array::from_fn(|k| body[k] + (background[k] - body[k]) * t)
+}
+
+/// Appends the quad for one trail segment from `from` to `to`, in pixels, to `out`.
+///
+/// The quad is `2 * half_width` pixels wide and centred on the segment. Its `from` end has colour
+/// `from_color` and its `to` end has `to_color`. A segment with zero length, or with a non-finite
+/// end, draws nothing.
+fn push_segment(
+    out: &mut Vec<Vertex>,
+    viewport: &Viewport,
+    from: ((f64, f64), [f32; 3]),
+    to: ((f64, f64), [f32; 3]),
+    half_width: f64,
+) {
+    let (from, from_color) = from;
+    let (to, to_color) = to;
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if !(length.is_finite() && length > 0.0) {
+        return;
+    }
+    // The unit normal to the segment, scaled to half the width.
+    let across = (-dy / length * half_width, dx / length * half_width);
+    let corner = |p: (f64, f64), sign: f64| (p.0 + sign * across.0, p.1 + sign * across.1);
+    let from_plus = (corner(from, 1.0), from_color);
+    let from_minus = (corner(from, -1.0), from_color);
+    let to_plus = (corner(to, 1.0), to_color);
+    let to_minus = (corner(to, -1.0), to_color);
+    push_coloured_triangle(out, viewport, [from_plus, to_plus, to_minus]);
+    push_coloured_triangle(out, viewport, [from_plus, to_minus, from_minus]);
+}
+
+/// Appends the trails of all bodies to `out`, as quads, fading from each body's colour to the
+/// background.
+///
+/// The trail of each body is made of segments between the kept samples and, last, the bodies'
+/// current `entities`. The outer loop is over the time segments, oldest first, and the inner loop
+/// is over the bodies, so that newer, brighter segments cover older, fainter ones. The renderer
+/// does not blend.
+fn push_trails(
+    out: &mut Vec<Vertex>,
+    viewport: &Viewport,
+    trails: &Trails,
+    entities: &[Entity],
+    colors: &[[f32; 3]],
+    settings: &ViewerSettings,
+    pixels_per_mm: f64,
+) {
+    let background = linear_rgb(settings.background);
+    let half_width = settings.trail_width_mm / 2.0 * pixels_per_mm;
+    let seconds = trails.seconds();
+
+    let current: Vec<(f64, f64)> = entities.iter().map(|e| (e.x, e.y)).collect();
+    let samples: Vec<TrailSample> = trails.samples().collect();
+    // Each level is the bodies' positions at one time, from the oldest sample to the current one.
+    let mut levels: Vec<(f64, &[(f64, f64)])> = samples
+        .iter()
+        .map(|sample| (sample.age, sample.positions))
+        .collect();
+    levels.push((0.0, current.as_slice()));
+
+    for pair in levels.windows(2) {
+        let (from_age, from_positions) = pair[0];
+        let (to_age, to_positions) = pair[1];
+        for (i, &body) in colors.iter().enumerate() {
+            let (Some(&from), Some(&to)) = (from_positions.get(i), to_positions.get(i)) else {
+                continue;
+            };
+            let from_color = trail_color(body, background, from_age, seconds);
+            let to_color = trail_color(body, background, to_age, seconds);
+            push_segment(
+                out,
+                viewport,
+                (viewport.to_pixels(from.0, from.1), from_color),
+                (viewport.to_pixels(to.0, to.1), to_color),
+                half_width,
+            );
+        }
     }
 }
 
@@ -175,10 +276,11 @@ fn push_arrow(
 
 /// Builds the triangle list that draws `entities` in `viewport`.
 ///
-/// Every body's dot comes first, then every arrow, so no dot hides an arrow. Each body has a
-/// filled circle of `settings.dot_diameter_mm` millimetres at `pixels_per_mm` physical pixels per
-/// millimetre, and a velocity arrow in the same colour. Body `i` uses the sRGB colour
-/// `colors[i]`.
+/// The trails come first, then every body's dot, then every arrow, so that the dots and arrows
+/// cover the trails and no dot hides an arrow. Each body has a filled circle of
+/// `settings.dot_diameter_mm` millimetres at `pixels_per_mm` physical pixels per millimetre, and a
+/// velocity arrow in the same colour. Body `i` uses the sRGB colour `colors[i]`. The trails are
+/// those of `trails`, which ends at the bodies' current positions in `entities`.
 ///
 /// # Panics
 ///
@@ -187,6 +289,7 @@ fn push_arrow(
 pub fn build(
     entities: &[Entity],
     colors: &[[u8; 3]],
+    trails: &Trails,
     viewport: &Viewport,
     settings: &ViewerSettings,
     pixels_per_mm: f64,
@@ -201,13 +304,22 @@ pub fn build(
         "pixels_per_mm must be finite and positive, got {pixels_per_mm}"
     );
     let dot_radius = dot_radius(settings, pixels_per_mm);
+    let linear: Vec<[f32; 3]> = colors.iter().map(|&color| linear_rgb(color)).collect();
 
-    let mut dots = Vec::with_capacity(entities.len() * DOT_VERTEX_COUNT);
+    let mut out = Vec::with_capacity(entities.len() * (DOT_VERTEX_COUNT + ARROW_VERTEX_COUNT));
+    push_trails(
+        &mut out,
+        viewport,
+        trails,
+        entities,
+        &linear,
+        settings,
+        pixels_per_mm,
+    );
     let mut arrows = Vec::with_capacity(entities.len() * ARROW_VERTEX_COUNT);
-    for (body, &color) in entities.iter().zip(colors) {
-        let color = linear_rgb(color);
+    for (body, &color) in entities.iter().zip(&linear) {
         let centre = viewport.to_pixels(body.x, body.y);
-        push_dot(&mut dots, viewport, centre, dot_radius, color);
+        push_dot(&mut out, viewport, centre, dot_radius, color);
         push_arrow(
             &mut arrows,
             viewport,
@@ -219,13 +331,14 @@ pub fn build(
         );
     }
 
-    dots.extend(arrows);
-    dots
+    out.extend(arrows);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trails::Trails;
 
     /// Asserts that `actual` is within the absolute tolerance `tol` of `expected`.
     fn assert_close(actual: f64, expected: f64, tol: f64) {
@@ -276,14 +389,33 @@ mod tests {
             arrow_shaft_width_mm: 0.3,
             arrow_head_length_mm: 1.5,
             arrow_head_width_mm: 1.2,
+            trail_seconds: 30_000.0,
+            trail_width_mm: 0.5,
         }
     }
 
-    /// Builds the scene with every body in white and the test settings, for tests of the geometry
-    /// alone.
+    /// Builds the scene with every body in white, no trails and the test settings, for tests of the
+    /// geometry alone.
     fn build_white(entities: &[Entity], viewport: &Viewport, pixels_per_mm: f64) -> Vec<Vertex> {
         let colors = vec![[0xFF; 3]; entities.len()];
-        build(entities, &colors, viewport, &settings(), pixels_per_mm)
+        let trails = Trails::new(0.0);
+        build(
+            entities,
+            &colors,
+            &trails,
+            viewport,
+            &settings(),
+            pixels_per_mm,
+        )
+    }
+
+    /// Trails that record `before` at time zero and `after` one simulated second later, so that
+    /// each body has one segment from its `before` to its `after` position.
+    fn trails_between(before: &[Entity], after: &[Entity], seconds: f64) -> Trails {
+        let mut trails = Trails::new(seconds);
+        trails.start(before);
+        trails.advance(1.0, after);
+        trails
     }
 
     #[test]
@@ -329,7 +461,14 @@ mod tests {
             dot_diameter_mm: 6.0,
             ..settings()
         };
-        let vertices = build(&entities, &colors, &vp, &wide, PIXELS_PER_MM);
+        let vertices = build(
+            &entities,
+            &colors,
+            &Trails::new(0.0),
+            &vp,
+            &wide,
+            PIXELS_PER_MM,
+        );
         let centre = vp.to_pixels(0.0, 0.0);
 
         let rim = to_px(vertices[1].position);
@@ -429,7 +568,14 @@ mod tests {
             arrow_seconds: 10_000.0,
             ..settings()
         };
-        let vertices = build(&entities, &colors, &vp, &short, PIXELS_PER_MM);
+        let vertices = build(
+            &entities,
+            &colors,
+            &Trails::new(0.0),
+            &vp,
+            &short,
+            PIXELS_PER_MM,
+        );
 
         let speed = 1e-4;
         let length = speed * 10_000.0 * vp.scale();
@@ -526,7 +672,14 @@ mod tests {
         let entities = vec![body_at(0.0, 0.0, 1e-4, 0.0), body_at(1.0, 0.0, 1e-4, 0.0)];
         let colors = [[0xE6, 0x9F, 0x00], [0x56, 0xB4, 0xE9]];
         let vp = viewport_for(&entities);
-        let vertices = build(&entities, &colors, &vp, &settings(), PIXELS_PER_MM);
+        let vertices = build(
+            &entities,
+            &colors,
+            &Trails::new(0.0),
+            &vp,
+            &settings(),
+            PIXELS_PER_MM,
+        );
 
         let (dots, arrows) = vertices.split_at(2 * DOT_VERTEX_COUNT);
         for (i, &color) in colors.iter().enumerate() {
@@ -535,6 +688,127 @@ mod tests {
             let arrow = &arrows[i * ARROW_VERTEX_COUNT..][..ARROW_VERTEX_COUNT];
             assert!(dot.iter().chain(arrow).all(|v| v.color == expected));
         }
+    }
+
+    #[test]
+    fn no_trail_vertices_when_trails_are_empty() {
+        let entities = vec![body_at(0.0, 0.0, 0.0, 0.0), body_at(1.0, 1.0, 0.0, 0.0)];
+        let vp = viewport_for(&entities);
+        let colors = [[0xFF; 3]; 2];
+        let trails = Trails::new(30_000.0);
+
+        let vertices = build(&entities, &colors, &trails, &vp, &settings(), PIXELS_PER_MM);
+
+        assert_eq!(vertices.len(), 2 * DOT_VERTEX_COUNT);
+    }
+
+    #[test]
+    fn trail_vertices_come_before_the_dots() {
+        let before = vec![body_at(-1.0, 0.0, 0.0, 0.0)];
+        let after = vec![body_at(0.0, 0.0, 0.0, 0.0)];
+        let vp = viewport_for(&after);
+        let trails = trails_between(&before, &after, 30_000.0);
+
+        let vertices = build(
+            &after,
+            &[[0xFF; 3]],
+            &trails,
+            &vp,
+            &settings(),
+            PIXELS_PER_MM,
+        );
+
+        // One quad of six vertices for the trail, then the dot, whose first vertex is its centre.
+        assert_eq!(vertices.len(), 6 + DOT_VERTEX_COUNT);
+        let centre = to_px(vertices[6].position);
+        assert_close(distance(centre, vp.to_pixels(0.0, 0.0)), 0.0, 1e-3);
+    }
+
+    #[test]
+    fn trail_quad_is_as_wide_as_the_setting_and_centred_on_the_segment() {
+        let before = vec![body_at(-1.0, 0.0, 0.0, 0.0)];
+        let after = vec![body_at(0.0, 0.0, 0.0, 0.0)];
+        let vp = viewport_for(&after);
+        let trails = trails_between(&before, &after, 30_000.0);
+
+        let vertices = build(
+            &after,
+            &[[0xFF; 3]],
+            &trails,
+            &vp,
+            &settings(),
+            PIXELS_PER_MM,
+        );
+
+        let width = settings().trail_width_mm * PIXELS_PER_MM;
+        // The quad's corners are [from+, to+, to-, from+, to-, from-].
+        assert_close(
+            distance(to_px(vertices[0].position), to_px(vertices[5].position)),
+            width,
+            1e-3,
+        );
+        let from = vp.to_pixels(-1.0, 0.0);
+        let to = vp.to_pixels(0.0, 0.0);
+        let middle = (
+            (to_px(vertices[0].position).0 + to_px(vertices[2].position).0) / 2.0,
+            (to_px(vertices[0].position).1 + to_px(vertices[2].position).1) / 2.0,
+        );
+        assert_close(distance(middle, ((from.0 + to.0) / 2.0, from.1)), 0.0, 1e-3);
+    }
+
+    #[test]
+    fn trail_is_the_body_colour_at_age_zero_and_the_background_at_trail_seconds() {
+        let before = vec![body_at(-1.0, 0.0, 0.0, 0.0)];
+        let after = vec![body_at(0.0, 0.0, 0.0, 0.0)];
+        let vp = viewport_for(&after);
+        // The sample is one second old, which is the whole trail length.
+        let trails = trails_between(&before, &after, 1.0);
+        let body = [0xE6, 0x9F, 0x00];
+
+        let vertices = build(&after, &[body], &trails, &vp, &settings(), PIXELS_PER_MM);
+
+        // The `from` end is at the trail's full length, so it has the background colour, and the
+        // `to` end is the current position, so it has the body's colour.
+        let background = linear_rgb(settings().background);
+        for (got, want) in vertices[0].color.iter().zip(background) {
+            assert_close(f64::from(*got), f64::from(want), 1e-6);
+        }
+        assert_eq!(vertices[1].color, linear_rgb(body));
+    }
+
+    #[test]
+    fn trail_segments_are_drawn_oldest_first_then_by_body() {
+        let levels = [
+            vec![body_at(-1.0, 0.0, 0.0, 0.0), body_at(1.0, 0.0, 0.0, 0.0)],
+            vec![body_at(-0.5, 0.0, 0.0, 0.0), body_at(1.5, 0.5, 0.0, 0.0)],
+            vec![body_at(0.0, 0.0, 0.0, 0.0), body_at(2.0, 1.0, 0.0, 0.0)],
+        ];
+        let current = &levels[2];
+        let vp = viewport_for(current);
+        let mut trails = Trails::new(10.0);
+        trails.start(&levels[0]);
+        trails.advance(1.0, &levels[1]);
+        trails.advance(1.0, &levels[2]);
+        let colors = [[0xE6, 0x9F, 0x00], [0x56, 0xB4, 0xE9]];
+
+        let vertices = build(current, &colors, &trails, &vp, &settings(), PIXELS_PER_MM);
+
+        // Blocks of six vertices: segment 0 for body 0 and body 1, then segment 1 for both.
+        let block = |k: usize| &vertices[6 * k..6 * k + 6];
+        let mut expected = Vec::new();
+        for segment in 0..2 {
+            for (from, to) in levels[segment].iter().zip(&levels[segment + 1]) {
+                let a = vp.to_pixels(from.x, from.y);
+                let b = vp.to_pixels(to.x, to.y);
+                expected.push(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
+            }
+        }
+        for (k, want) in expected.iter().enumerate() {
+            let (a, b) = (to_px(block(k)[0].position), to_px(block(k)[2].position));
+            let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            assert_close(distance(middle, *want), 0.0, 1e-3);
+        }
+        assert_eq!(vertices.len(), 4 * 6 + 2 * DOT_VERTEX_COUNT);
     }
 
     #[test]

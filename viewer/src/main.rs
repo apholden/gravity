@@ -2,11 +2,12 @@
 //!
 //! Each redraw advances the simulation by the real time since the previous frame, scaled by the
 //! scene's `time_scale`, with one fourth-order Runge-Kutta step. The bodies are drawn as dots of
-//! the scene's `dot_diameter_mm`, each with a velocity arrow. The viewport is fitted to where the
-//! bodies start, so the view does not follow them.
+//! the scene's `dot_diameter_mm`, each with a velocity arrow and a trail that fades behind it. The
+//! viewport is fitted to where the bodies start, so the view does not follow them.
 
 mod renderer;
 mod scene;
+mod trails;
 mod viewport;
 
 use std::error::Error;
@@ -18,6 +19,7 @@ use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
 use gravity::scene_file::{self, PhysicsSettings, Scene, ViewerSettings};
 use renderer::Renderer;
+use trails::Trails;
 use viewport::Viewport;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -139,6 +141,8 @@ struct App {
     initial: Vec<Entity>,
     /// The bodies as they are now.
     entities: Vec<Entity>,
+    /// The recent positions of the bodies, for their trails.
+    trails: Trails,
     /// The bodies' sRGB colours, in the same order.
     colors: Vec<[u8; 3]>,
     dpi: Option<f64>,
@@ -164,6 +168,7 @@ impl App {
             .unzip();
         Self {
             physics: scene.physics,
+            trails: Trails::new(scene.viewer.trail_seconds),
             settings: scene.viewer,
             initial,
             entities: Vec::new(),
@@ -230,6 +235,7 @@ impl App {
                 self.physics.gravity,
                 self.physics.softening_length,
             );
+            self.trails.advance(dt, &self.entities);
         }
         self.last_frame = Some(now);
 
@@ -240,6 +246,7 @@ impl App {
         let vertices = scene::build(
             &self.entities,
             &self.colors,
+            &self.trails,
             viewport,
             &self.settings,
             self.pixels_per_mm,
@@ -267,6 +274,7 @@ impl ApplicationHandler for App {
         };
         self.pixels_per_mm = pixels_per_mm(window.scale_factor(), self.dpi);
         self.entities = self.initial.clone();
+        self.trails.start(&self.entities);
         let clear_color = scene::linear_rgb(self.settings.background);
         match Renderer::new(Arc::clone(&window), clear_color) {
             Ok(renderer) => self.renderer = Some(renderer),
@@ -414,6 +422,8 @@ mod tests {
             arrow_shaft_width_mm: 0.3,
             arrow_head_length_mm: 1.5,
             arrow_head_width_mm: 1.2,
+            trail_seconds: 30_000.0,
+            trail_width_mm: 0.5,
         }
     }
 

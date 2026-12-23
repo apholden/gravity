@@ -76,6 +76,14 @@ arrow_shaft_width_mm = 0.3
 arrow_head_length_mm = 1.5
 # Width of an arrow's head, in millimetres.
 arrow_head_width_mm = 1.2
+# Simulated seconds that a trail spans behind each body, fading from the body's colour to the
+# background. Zero for no trails.
+#
+# At the viewer's time scale of 0.04 simulated seconds per real second, 0.75 is about 19 real
+# seconds, or 4 orbits, so successive orbits show the long axis turning.
+trail_seconds = 0.75
+# Width of a trail, in millimetres. Above zero.
+trail_width_mm = 0.5
 
 # Each [[body]] needs:
 #   mass:     kilograms, above zero

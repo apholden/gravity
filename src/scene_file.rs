@@ -113,6 +113,12 @@ pub struct ViewerSettings {
     /// Width of an arrow's head, in millimetres. Above zero.
     #[serde(deserialize_with = "positive")]
     pub arrow_head_width_mm: f64,
+    /// Simulated seconds that a trail spans behind each body. Zero for no trails, or above.
+    #[serde(deserialize_with = "zero_or_positive")]
+    pub trail_seconds: f64,
+    /// Width of a trail, in millimetres. Above zero.
+    #[serde(deserialize_with = "positive")]
+    pub trail_width_mm: f64,
 }
 
 /// A body as a scene file describes it.
@@ -322,7 +328,9 @@ mod tests {
         arrow_seconds = 20000.0\n\
         arrow_shaft_width_mm = 0.3\n\
         arrow_head_length_mm = 1.5\n\
-        arrow_head_width_mm = 1.2\n";
+        arrow_head_width_mm = 1.2\n\
+        trail_seconds = 30000.0\n\
+        trail_width_mm = 0.5\n";
 
     /// Non-positive and non-finite numbers, each of which must be rejected.
     const NOT_POSITIVE_OR_FINITE: [&str; 4] = ["0", "-1.0", "inf", "nan"];
@@ -387,6 +395,8 @@ mod tests {
                 arrow_shaft_width_mm: 0.3,
                 arrow_head_length_mm: 1.5,
                 arrow_head_width_mm: 1.2,
+                trail_seconds: 30_000.0,
+                trail_width_mm: 0.5,
             }
         );
 
@@ -579,6 +589,7 @@ mod tests {
                 "arrow_shaft_width_mm",
                 "arrow_head_length_mm",
                 "arrow_head_width_mm",
+                "trail_width_mm",
             ] {
                 let viewer = edit_key(VIEWER, key, Some(&format!("{key} = {value}")));
                 assert_error(
@@ -622,6 +633,23 @@ mod tests {
             assert_eq!(physics.softening_length, expected);
         }
         for value in ["-0.1", "inf", "nan"] {
+            assert_error(&scene(value), "a finite number, zero or above");
+        }
+    }
+
+    #[test]
+    fn trail_seconds_may_be_zero_but_not_negative() {
+        let body = body_with("mass = 1");
+        let scene = |value: &str| {
+            let line = format!("trail_seconds = {value}");
+            let viewer = edit_key(VIEWER, "trail_seconds", Some(&line));
+            format!("{body}{PHYSICS}{CLI}{viewer}")
+        };
+        for value in ["0", "0.0", "5000"] {
+            let viewer = parse(&scene(value)).expect("valid").viewer;
+            assert_eq!(viewer.trail_seconds, value.parse::<f64>().unwrap());
+        }
+        for value in ["-1.0", "inf", "nan"] {
             assert_error(&scene(value), "a finite number, zero or above");
         }
     }
