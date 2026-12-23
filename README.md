@@ -29,7 +29,8 @@ cargo run --release -- path/to/scene.toml
 ## Scene files
 
 A scene is a TOML file. It has a `[cli]` table for the `gravity` binary, a `[viewer]` table for
-`gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene.
+`gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene,
+and `grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets.
 
 ```toml
 [[body]]
