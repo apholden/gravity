@@ -1,6 +1,6 @@
 # viewer
 
-`gravity-viewer` is a workspace member that shows the `gravity` bodies in a window, drawn with Vulkan. It may use crates, unlike the `gravity` package.
+`gravity-viewer` is a workspace member that shows the `gravity` bodies in a window, drawn with Vulkan.
 
 ## Commands
 

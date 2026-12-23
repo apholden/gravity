@@ -21,5 +21,5 @@ Simulates the bodies in a TOML scene file (three by default) under mutual Newton
 
 ## Key facts
 
-- No dependencies in the `gravity` package: its `[dependencies]` is empty. Use `f64` and `std` only.
-- The `gravity-viewer` package in `viewer/` may use crates. The root `Cargo.toml` is the workspace, and the root package stays the default member.
+- Any package may use crates. Prefer an established library over rewriting what it does.
+- The root `Cargo.toml` is the workspace, and the root package stays the default member.

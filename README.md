@@ -40,9 +40,7 @@ color = "#E69F00"
 - `position`: `[x, y]` in metres. No two bodies may share a position.
 - `color`: `"#RRGGBB"` in sRGB. Only the viewer uses it.
 
-Every key is required, and bodies start at rest. The reader is built in and supports only the TOML
-that a scene needs: comments, `[[body]]` tables, decimal numbers, strings without escapes, and
-arrays on one line. It reports anything else as an error with its line number.
+Every key is required, unknown keys are errors, and bodies start at rest.
 
 ## Viewer
 
