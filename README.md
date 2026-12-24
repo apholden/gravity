@@ -29,6 +29,11 @@ This reads `scene.toml` in the working directory. To simulate another scene, pas
 cargo run --release -- path/to/scene.toml
 ```
 
+The build targets the `x86-64-v3` CPU level (`.cargo/config.toml`), which enables AVX2 and FMA for
+the SIMD code. The binaries need a CPU with those, roughly Intel Haswell (2013) or AMD Excavator
+(2015) and later, and crash with an illegal instruction on older ones. A `RUSTFLAGS` environment
+variable overrides this setting.
+
 ## Scene files
 
 A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the

@@ -1,6 +1,8 @@
 //! The gravitational acceleration between bodies.
 
+use rayon::prelude::*;
 use serde::Deserialize;
+use wide::f64x4;
 
 use crate::entity::Entity;
 
@@ -9,6 +11,18 @@ pub const G: f64 = 6.67430e-11;
 
 /// The speed of light in a vacuum, in m s^-1.
 pub const C: f64 = 299_792_458.0;
+
+/// The number of bodies in a SIMD vector. Each lane computes the acceleration of one body.
+const LANES: usize = 4;
+
+/// The number of bodies from which the groups of `LANES` bodies run on rayon's thread pool. Below
+/// it they run on the calling thread, which is faster for a few bodies.
+///
+/// Measured on a 22-thread machine, release build, `accelerations` (serial, then parallel, in
+/// microseconds): 96 bodies 18 and 29, 128 bodies 32 and 32, 256 bodies 128 and 69, 512 bodies 506
+/// and 170. `relativistic_accelerations`: 128 bodies 83 and 94, 256 bodies 334 and 153. The two
+/// cross between 128 and 256 bodies; 192 is between them and was not timed itself.
+const PARALLEL_MIN_BODIES: usize = 192;
 
 /// The law of gravity that the bodies follow.
 ///
@@ -59,9 +73,10 @@ impl Gravity {
 /// F = G * m_i * m_j / r^2
 /// ```
 ///
-/// softened at short range as described below, which is split into components along the line joining the pair. Each body's acceleration is
-/// its component divided by its own mass (Newton's second law), so the two accelerations of a
-/// pair are equal and opposite in momentum: `m_i * a_i + m_j * a_j = 0`.
+/// softened at short range as described below, which is split into components along the line
+/// joining the pair. Each body's acceleration is its component divided by its own mass (Newton's
+/// second law), so the two accelerations of a pair are equal and opposite in momentum:
+/// `m_i * a_i + m_j * a_j = 0`. Each body sums the pulls of all the others, in index order.
 ///
 /// `softening_length` is the Plummer softening length `s`, in metres. It replaces `1 / r^2` with
 /// `r / (r^2 + s^2)^(3/2)`, so the pull of a pair stays finite and falls to zero as the bodies meet,
@@ -83,35 +98,10 @@ pub fn accelerations(
         "one position is needed per entity"
     );
 
-    let softening_squared = softening_length * softening_length;
-    let n = entities.len();
-    let mut acc = vec![(0.0, 0.0); n];
-
-    for i in 0..n {
-        for j in 0..i {
-            let dx = positions[i].0 - positions[j].0;
-            let dy = positions[i].1 - positions[j].1;
-            let d_squared = dx * dx + dy * dy;
-
-            let m_i = entities[i].mass();
-            let m_j = entities[j].mass();
-            // Without softening, `softened` equals `d_squared` and the square root is exactly 1, so
-            // the result is bit-for-bit that of G * m_i * m_j / d_squared.
-            let softened = d_squared + softening_squared;
-            let f = G * m_i * m_j / softened * (d_squared / softened).sqrt();
-
-            let theta = dy.atan2(dx);
-            let f_x = f * theta.cos();
-            let f_y = f * theta.sin();
-
-            acc[i].0 -= f_x / m_i;
-            acc[i].1 -= f_y / m_i;
-            acc[j].0 += f_x / m_j;
-            acc[j].1 += f_y / m_j;
-        }
-    }
-
-    acc
+    newtonian_accelerations(
+        &Bodies::new(entities, positions),
+        softening_length * softening_length,
+    )
 }
 
 /// Computes the acceleration of every entity under general relativity, to first post-Newtonian
@@ -152,61 +142,216 @@ pub fn relativistic_accelerations(
     );
 
     let newtonian = accelerations(entities, positions, softening_length);
+    let bodies = Bodies::new(entities, positions);
+    let velocity = Components::new(velocities);
+    let newtonian_components = Components::new(&newtonian);
     let softening_squared = softening_length * softening_length;
-    let n = entities.len();
-    let separation = |i: usize, j: usize| {
-        let x = (
-            positions[i].0 - positions[j].0,
-            positions[i].1 - positions[j].1,
+
+    let mut potentials = vec![0.0; entities.len()];
+    for_each_chunk(&mut potentials, |start, out| {
+        potential_lanes(start, &bodies, softening_squared, out);
+    });
+
+    let mut acc = vec![(0.0, 0.0); entities.len()];
+    for_each_chunk(&mut acc, |start, out| {
+        relativistic_lanes(
+            start,
+            &bodies,
+            &velocity,
+            &newtonian_components,
+            &potentials,
+            softening_squared,
+            out,
         );
-        (x, dot(x, x) + softening_squared)
-    };
-
-    let potentials: Vec<f64> = (0..n)
-        .map(|i| {
-            (0..n)
-                .filter(|&j| j != i)
-                .map(|j| G * entities[j].mass() / separation(i, j).1.sqrt())
-                .sum()
-        })
-        .collect();
-
-    (0..n)
-        .map(|i| {
-            let v_i = velocities[i];
-            let mut correction = (0.0, 0.0);
-            for j in (0..n).filter(|&j| j != i) {
-                let (x, r_squared) = separation(i, j);
-                let v_j = velocities[j];
-                let a_j = newtonian[j];
-                let x_dot_v_j = dot(x, v_j);
-
-                let potential = G * entities[j].mass() / r_squared.sqrt();
-                let pull = potential / r_squared;
-                let bracket = dot(v_i, v_i) + 2.0 * dot(v_j, v_j)
-                    - 4.0 * dot(v_i, v_j)
-                    - 1.5 * x_dot_v_j * x_dot_v_j / r_squared
-                    - 4.0 * potentials[i]
-                    - potentials[j]
-                    - 0.5 * dot(x, a_j);
-                let along_velocity = 4.0 * dot(x, v_i) - 3.0 * x_dot_v_j;
-
-                correction.0 += pull * (along_velocity * (v_i.0 - v_j.0) - x.0 * bracket)
-                    + 3.5 * potential * a_j.0;
-                correction.1 += pull * (along_velocity * (v_i.1 - v_j.1) - x.1 * bracket)
-                    + 3.5 * potential * a_j.1;
-            }
-            (
-                newtonian[i].0 + correction.0 / (C * C),
-                newtonian[i].1 + correction.1 / (C * C),
-            )
-        })
-        .collect()
+    });
+    acc
 }
 
-/// The dot product of two vectors.
-fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
-    a.0 * b.0 + a.1 * b.1
+/// The masses and positions of the bodies. Each SIMD lane loads its values from the separate
+/// arrays of [`Components`], so they are contiguous in memory.
+struct Bodies {
+    position: Components,
+    mass: Vec<f64>,
+}
+
+impl Bodies {
+    fn new(entities: &[Entity], positions: &[(f64, f64)]) -> Self {
+        Self {
+            position: Components::new(positions),
+            mass: entities.iter().map(Entity::mass).collect(),
+        }
+    }
+}
+
+/// Two-dimensional vectors, one array per component.
+struct Components {
+    x: Vec<f64>,
+    y: Vec<f64>,
+}
+
+impl Components {
+    fn new(vectors: &[(f64, f64)]) -> Self {
+        Self {
+            x: vectors.iter().map(|v| v.0).collect(),
+            y: vectors.iter().map(|v| v.1).collect(),
+        }
+    }
+}
+
+/// The Newtonian accelerations of the bodies, with the softening length squared.
+fn newtonian_accelerations(bodies: &Bodies, softening_squared: f64) -> Vec<(f64, f64)> {
+    let mut acc = vec![(0.0, 0.0); bodies.mass.len()];
+    for_each_chunk(&mut acc, |start, out| {
+        newtonian_lanes(start, bodies, softening_squared, out);
+    });
+    acc
+}
+
+/// Runs `chunk_fn` on each group of `LANES` consecutive values of `out`, with the index of the
+/// group's first body. From `PARALLEL_MIN_BODIES` bodies up, the groups run on rayon's thread
+/// pool. Each group reads only the bodies, so the results do not depend on the thread count.
+fn for_each_chunk<T: Send>(out: &mut [T], chunk_fn: impl Fn(usize, &mut [T]) + Sync) {
+    if out.len() >= PARALLEL_MIN_BODIES {
+        out.par_chunks_mut(LANES)
+            .enumerate()
+            .for_each(|(group, chunk)| chunk_fn(group * LANES, chunk));
+    } else {
+        out.chunks_mut(LANES)
+            .enumerate()
+            .for_each(|(group, chunk)| chunk_fn(group * LANES, chunk));
+    }
+}
+
+/// The values of `values` for the lanes `start..start + LANES`. Lanes past the end hold zero.
+fn load(values: &[f64], start: usize) -> f64x4 {
+    f64x4::from_array(std::array::from_fn(|lane| {
+        values.get(start + lane).copied().unwrap_or(0.0)
+    }))
+}
+
+/// The index of each lane's body, as a float, to compare with the index of another body.
+fn lane_indices(start: usize) -> f64x4 {
+    f64x4::from_array(std::array::from_fn(|lane| (start + lane) as f64))
+}
+
+/// Writes the Newtonian accelerations of the bodies `start..` to `out`, which holds up to `LANES`
+/// of them. Each body sums over all the others in index order.
+fn newtonian_lanes(start: usize, bodies: &Bodies, softening_squared: f64, out: &mut [(f64, f64)]) {
+    let zero = f64x4::splat(0.0);
+    let softening_squared = f64x4::splat(softening_squared);
+    let index = lane_indices(start);
+    let x_i = load(&bodies.position.x, start);
+    let y_i = load(&bodies.position.y, start);
+    let (mut a_x, mut a_y) = (zero, zero);
+
+    for j in 0..bodies.mass.len() {
+        let dx = x_i - f64x4::splat(bodies.position.x[j]);
+        let dy = y_i - f64x4::splat(bodies.position.y[j]);
+        let softened = dx * dx + dy * dy + softening_squared;
+        let root = softened.sqrt();
+        let pull = f64x4::splat(G * bodies.mass[j]) / softened;
+        // A body does not pull on itself, so its own lane keeps zero.
+        let itself = index.simd_eq(f64x4::splat(j as f64));
+        a_x -= itself.select(zero, pull * (dx / root));
+        a_y -= itself.select(zero, pull * (dy / root));
+    }
+
+    let (a_x, a_y) = (a_x.to_array(), a_y.to_array());
+    for (lane, acc) in out.iter_mut().enumerate() {
+        *acc = (a_x[lane], a_y[lane]);
+    }
+}
+
+/// Writes `U_i`, the sum of `G * m_k / r_ik` over the bodies `k` other than body `i`, for the
+/// bodies `start..` to `out`, which holds up to `LANES` of them. The distances are softened as in
+/// [`relativistic_accelerations`].
+fn potential_lanes(start: usize, bodies: &Bodies, softening_squared: f64, out: &mut [f64]) {
+    let zero = f64x4::splat(0.0);
+    let softening_squared = f64x4::splat(softening_squared);
+    let index = lane_indices(start);
+    let x_i = load(&bodies.position.x, start);
+    let y_i = load(&bodies.position.y, start);
+    let mut sum = zero;
+
+    for j in 0..bodies.mass.len() {
+        let dx = x_i - f64x4::splat(bodies.position.x[j]);
+        let dy = y_i - f64x4::splat(bodies.position.y[j]);
+        let r_squared = dx * dx + dy * dy + softening_squared;
+        let potential = f64x4::splat(G * bodies.mass[j]) / r_squared.sqrt();
+        let itself = index.simd_eq(f64x4::splat(j as f64));
+        sum += itself.select(zero, potential);
+    }
+
+    let sum = sum.to_array();
+    for (lane, potential) in out.iter_mut().enumerate() {
+        *potential = sum[lane];
+    }
+}
+
+/// Writes the relativistic accelerations of the bodies `start..` to `out`, which holds up to
+/// `LANES` of them: the Newtonian `newtonian` plus the correction of [`relativistic_accelerations`].
+/// `potentials` holds `U_i` for every body.
+fn relativistic_lanes(
+    start: usize,
+    bodies: &Bodies,
+    velocity: &Components,
+    newtonian: &Components,
+    potentials: &[f64],
+    softening_squared: f64,
+    out: &mut [(f64, f64)],
+) {
+    let zero = f64x4::splat(0.0);
+    let softening_squared = f64x4::splat(softening_squared);
+    let index = lane_indices(start);
+    let x_i = load(&bodies.position.x, start);
+    let y_i = load(&bodies.position.y, start);
+    let v_i_x = load(&velocity.x, start);
+    let v_i_y = load(&velocity.y, start);
+    let potential_i = load(potentials, start);
+    let v_i_squared = v_i_x * v_i_x + v_i_y * v_i_y;
+    let (mut c_x, mut c_y) = (zero, zero);
+
+    for (j, &potential_j) in potentials.iter().enumerate() {
+        let dx = x_i - f64x4::splat(bodies.position.x[j]);
+        let dy = y_i - f64x4::splat(bodies.position.y[j]);
+        let v_j_x = f64x4::splat(velocity.x[j]);
+        let v_j_y = f64x4::splat(velocity.y[j]);
+        let a_j_x = f64x4::splat(newtonian.x[j]);
+        let a_j_y = f64x4::splat(newtonian.y[j]);
+
+        let x_dot_v_j = dx * v_j_x + dy * v_j_y;
+        let r_squared = dx * dx + dy * dy + softening_squared;
+        let potential = f64x4::splat(G * bodies.mass[j]) / r_squared.sqrt();
+        let pull = potential / r_squared;
+
+        let v_j_squared = v_j_x * v_j_x + v_j_y * v_j_y;
+        let v_i_dot_v_j = v_i_x * v_j_x + v_i_y * v_j_y;
+        let bracket = v_i_squared + f64x4::splat(2.0) * v_j_squared
+            - f64x4::splat(4.0) * v_i_dot_v_j
+            - f64x4::splat(1.5) * x_dot_v_j * x_dot_v_j / r_squared
+            - f64x4::splat(4.0) * potential_i
+            - f64x4::splat(potential_j)
+            - f64x4::splat(0.5) * (dx * a_j_x + dy * a_j_y);
+        let along_velocity =
+            f64x4::splat(4.0) * (dx * v_i_x + dy * v_i_y) - f64x4::splat(3.0) * x_dot_v_j;
+
+        let term_x = pull * (along_velocity * (v_i_x - v_j_x) - dx * bracket)
+            + f64x4::splat(3.5) * potential * a_j_x;
+        let term_y = pull * (along_velocity * (v_i_y - v_j_y) - dy * bracket)
+            + f64x4::splat(3.5) * potential * a_j_y;
+        // A body does not act on itself, so its own lane keeps zero.
+        let itself = index.simd_eq(f64x4::splat(j as f64));
+        c_x += itself.select(zero, term_x);
+        c_y += itself.select(zero, term_y);
+    }
+
+    let light_speed_squared = f64x4::splat(C * C);
+    let a_x = load(&newtonian.x, start) + c_x / light_speed_squared;
+    let a_y = load(&newtonian.y, start) + c_y / light_speed_squared;
+    let (a_x, a_y) = (a_x.to_array(), a_y.to_array());
+    for (lane, acc) in out.iter_mut().enumerate() {
+        *acc = (a_x[lane], a_y[lane]);
+    }
 }
 
 #[cfg(test)]
@@ -508,5 +653,218 @@ mod tests {
     fn mismatched_lengths_panic() {
         let entities = [Entity::new(1.0, 0.0, 0.0), Entity::new(1.0, 1.0, 0.0)];
         accelerations(&entities, &[(0.0, 0.0)], 0.0);
+    }
+
+    /// The dot product of two vectors.
+    fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
+        a.0 * b.0 + a.1 * b.1
+    }
+
+    /// The Newtonian accelerations, computed body by body in a plain loop: the reference for the
+    /// SIMD code.
+    fn reference_newtonian(
+        entities: &[Entity],
+        positions: &[(f64, f64)],
+        softening_length: f64,
+    ) -> Vec<(f64, f64)> {
+        let softening_squared = softening_length * softening_length;
+        (0..entities.len())
+            .map(|i| {
+                let mut acc = (0.0, 0.0);
+                for j in (0..entities.len()).filter(|&j| j != i) {
+                    let dx = positions[i].0 - positions[j].0;
+                    let dy = positions[i].1 - positions[j].1;
+                    let softened = dx * dx + dy * dy + softening_squared;
+                    let pull = G * entities[j].mass() / softened;
+                    acc.0 -= pull * (dx / softened.sqrt());
+                    acc.1 -= pull * (dy / softened.sqrt());
+                }
+                acc
+            })
+            .collect()
+    }
+
+    /// The relativistic accelerations, computed body by body in a plain loop, from the formula
+    /// in [`relativistic_accelerations`]: the reference for the SIMD code.
+    fn reference_relativistic(
+        entities: &[Entity],
+        positions: &[(f64, f64)],
+        velocities: &[(f64, f64)],
+        softening_length: f64,
+    ) -> Vec<(f64, f64)> {
+        let newtonian = reference_newtonian(entities, positions, softening_length);
+        let softening_squared = softening_length * softening_length;
+        let n = entities.len();
+        let separation = |i: usize, j: usize| {
+            let x = (
+                positions[i].0 - positions[j].0,
+                positions[i].1 - positions[j].1,
+            );
+            (x, dot(x, x) + softening_squared)
+        };
+
+        let potentials: Vec<f64> = (0..n)
+            .map(|i| {
+                (0..n)
+                    .filter(|&j| j != i)
+                    .map(|j| G * entities[j].mass() / separation(i, j).1.sqrt())
+                    .sum()
+            })
+            .collect();
+
+        (0..n)
+            .map(|i| {
+                let v_i = velocities[i];
+                let mut correction = (0.0, 0.0);
+                for j in (0..n).filter(|&j| j != i) {
+                    let (x, r_squared) = separation(i, j);
+                    let v_j = velocities[j];
+                    let a_j = newtonian[j];
+                    let x_dot_v_j = dot(x, v_j);
+
+                    let potential = G * entities[j].mass() / r_squared.sqrt();
+                    let pull = potential / r_squared;
+                    let bracket = dot(v_i, v_i) + 2.0 * dot(v_j, v_j)
+                        - 4.0 * dot(v_i, v_j)
+                        - 1.5 * x_dot_v_j * x_dot_v_j / r_squared
+                        - 4.0 * potentials[i]
+                        - potentials[j]
+                        - 0.5 * dot(x, a_j);
+                    let along_velocity = 4.0 * dot(x, v_i) - 3.0 * x_dot_v_j;
+
+                    correction.0 += pull * (along_velocity * (v_i.0 - v_j.0) - x.0 * bracket)
+                        + 3.5 * potential * a_j.0;
+                    correction.1 += pull * (along_velocity * (v_i.1 - v_j.1) - x.1 * bracket)
+                        + 3.5 * potential * a_j.1;
+                }
+                (
+                    newtonian[i].0 + correction.0 / (C * C),
+                    newtonian[i].1 + correction.1 / (C * C),
+                )
+            })
+            .collect()
+    }
+
+    /// Pseudo-random numbers in `[0, 1)`, from a fixed linear congruential generator.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn unit(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// The entities, positions and velocities of a system.
+    type System = (Vec<Entity>, Vec<(f64, f64)>, Vec<(f64, f64)>);
+
+    /// A system of `n` bodies with masses of about `mass_scale`, positions in the square of side
+    /// 2 around the origin, and velocities of up to `speed_scale` in each component.
+    fn random_system(n: usize, mass_scale: f64, speed_scale: f64) -> System {
+        let mut rng = Lcg(n as u64 + 1);
+        let entities = (0..n)
+            .map(|_| Entity::new(mass_scale * (0.5 + 1.5 * rng.unit()), 0.0, 0.0))
+            .collect();
+        let positions = (0..n)
+            .map(|_| (2.0 * rng.unit() - 1.0, 2.0 * rng.unit() - 1.0))
+            .collect();
+        let velocities = (0..n)
+            .map(|_| {
+                (
+                    speed_scale * (2.0 * rng.unit() - 1.0),
+                    speed_scale * (2.0 * rng.unit() - 1.0),
+                )
+            })
+            .collect();
+        (entities, positions, velocities)
+    }
+
+    /// Asserts that every component of `actual` is within `1e-9` of the largest component of
+    /// `expected`, which allows for the different order of the floating-point operations.
+    fn assert_matches(actual: &[(f64, f64)], expected: &[(f64, f64)]) {
+        assert_eq!(actual.len(), expected.len());
+        let scale = expected
+            .iter()
+            .flat_map(|a| [a.0.abs(), a.1.abs()])
+            .fold(0.0, f64::max);
+        for (a, e) in actual.iter().zip(expected) {
+            assert!(
+                (a.0 - e.0).abs() <= 1e-9 * scale && (a.1 - e.1).abs() <= 1e-9 * scale,
+                "expected {e:?}, got {a:?} (scale {scale})"
+            );
+        }
+    }
+
+    /// Body counts around the SIMD group size and the threshold for threads.
+    fn sizes_around_chunks_and_threshold() -> Vec<usize> {
+        let t = PARALLEL_MIN_BODIES;
+        vec![
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            8,
+            9,
+            13,
+            t.saturating_sub(1),
+            t,
+            t + 1,
+            2 * t + 3,
+        ]
+    }
+
+    #[test]
+    fn newtonian_agrees_with_scalar_reference() {
+        for n in sizes_around_chunks_and_threshold() {
+            let (entities, positions, _) = random_system(n, 1.0, 0.0);
+            for softening in [0.0, 0.05] {
+                assert_matches(
+                    &accelerations(&entities, &positions, softening),
+                    &reference_newtonian(&entities, &positions, softening),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn relativity_agrees_with_scalar_reference() {
+        // Masses of 0.01 * c^2 / G times a length of about 1, so that the correction matters, and
+        // speeds up to about 0.05 c.
+        for n in sizes_around_chunks_and_threshold() {
+            let (entities, positions, velocities) = random_system(n, 0.01 * C * C / G, 0.05 * C);
+            for softening in [0.0, 0.05] {
+                assert_matches(
+                    &relativistic_accelerations(&entities, &positions, &velocities, softening),
+                    &reference_relativistic(&entities, &positions, &velocities, softening),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thread_count_does_not_change_results() {
+        // Enough bodies for the threaded path, which must not depend on the number of threads.
+        let n = PARALLEL_MIN_BODIES + 3;
+        let (entities, positions, velocities) = random_system(n, 0.01 * C * C / G, 0.05 * C);
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    (
+                        accelerations(&entities, &positions, 0.05),
+                        relativistic_accelerations(&entities, &positions, &velocities, 0.05),
+                    )
+                })
+        };
+
+        assert_eq!(run(1), run(4));
     }
 }
