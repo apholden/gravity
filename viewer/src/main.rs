@@ -5,6 +5,9 @@
 //! the scene's `dot_diameter_mm`, each with a velocity arrow and a trail that fades behind it. The
 //! viewport is the scene's `viewport` region when it has one, and otherwise is fitted to where the
 //! bodies start. Either way the view does not follow the bodies.
+//!
+//! The CPU sends only the bodies' state, in model coordinates, and the viewport's parameters. The
+//! GPU converts them to pixels and builds the shapes, so the CPU does no geometry.
 
 mod renderer;
 mod scene;
@@ -12,12 +15,16 @@ mod trails;
 mod viewport;
 
 use std::error::Error;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gravity::entity::Entity;
 use gravity::integrator::rk4_step;
+use gravity::message::report;
 use gravity::scene_file::{self, PhysicsSettings, Scene, ViewerSettings};
 use renderer::Renderer;
 use trails::Trails;
@@ -38,6 +45,12 @@ const MM_PER_INCH: f64 = 25.4;
 /// The pixels per inch of a 1x display, which winit uses as the base for its scale factor.
 const BASE_DPI: f64 = 96.0;
 
+/// The smallest value that `--dpi` accepts, in pixels per inch.
+const MIN_DPI: f64 = 1.0;
+
+/// The largest value that `--dpi` accepts, in pixels per inch.
+const MAX_DPI: f64 = 100_000.0;
+
 /// The command-line help text.
 const USAGE: &str = "\
 Usage: gravity-viewer [OPTIONS] [scene.toml]
@@ -47,9 +60,10 @@ Without a file, it reads scene.toml in the working directory.
 Close the window or press Escape to exit.
 
 Options:
-  --dpi <number>  The physical pixels per inch of the display. Dots are drawn at the size the
-                  scene file gives in millimetres, so this makes them exactly that size. Without
-                  it, 96 dpi times the window's scale factor is assumed.
+  --dpi <number>  The physical pixels per inch of the display, from 1.0 to 100000.0. Dots are
+                  drawn at the size the scene file gives in millimetres, so this makes them
+                  exactly that size. Without it, 96 dpi times the window's scale factor is
+                  assumed.
   -h, --help      Print this help and exit.
 ";
 
@@ -67,58 +81,68 @@ enum Command {
 struct Options {
     /// The physical pixels per inch of the display, if given.
     dpi: Option<f64>,
-    /// The scene file to read, if given.
-    scene: Option<String>,
+    /// The scene file to read, if given. It may be a name that is not valid UTF-8.
+    scene: Option<PathBuf>,
 }
 
 /// Parses the arguments after the program name.
 ///
 /// Returns a message describing the problem when an option is unknown, a value is missing, the
-/// `--dpi` value is not a positive finite number, or there is more than one scene file.
+/// `--dpi` value is not a number from [`MIN_DPI`] to [`MAX_DPI`], or there is more than one scene
+/// file. Option names are ASCII, so an argument that is not valid UTF-8 is a scene file, unless it
+/// starts with `-`, which makes it an unknown option.
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
-    I: IntoIterator<Item = String>,
+    I: IntoIterator<Item = OsString>,
 {
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        let (name, inline_value) = match arg.split_once('=') {
-            Some((name, value)) => (name.to_string(), Some(value.to_string())),
-            None => (arg.clone(), None),
-        };
-        match name.as_str() {
-            "-h" | "--help" => return Ok(Command::Help),
-            "--dpi" => {
+        let text = arg.to_str();
+        let (name, inline_value): (Option<&str>, Option<String>) =
+            match text.and_then(|text| text.split_once('=')) {
+                Some((name, value)) => (Some(name), Some(value.to_string())),
+                None => (text, None),
+            };
+        match name {
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some("--dpi") => {
                 let value = match inline_value {
                     Some(value) => value,
                     None => args
                         .next()
-                        .ok_or_else(|| "--dpi needs a value, such as --dpi 220".to_string())?,
+                        .ok_or_else(|| "--dpi needs a value, such as --dpi 220".to_string())?
+                        .to_string_lossy()
+                        .into_owned(),
                 };
                 options.dpi = Some(parse_dpi(&value)?);
             }
-            _ if arg.starts_with('-') => return Err(format!("unknown option '{arg}'")),
+            _ if arg.to_string_lossy().starts_with('-') => {
+                return Err(format!("unknown option '{}'", arg.to_string_lossy()))
+            }
             _ if options.scene.is_some() => {
                 return Err(format!(
-                    "only one scene file can be given, not also '{arg}'"
+                    "only one scene file can be given, not also '{}'",
+                    arg.to_string_lossy()
                 ))
             }
-            _ => options.scene = Some(arg),
+            _ => options.scene = Some(PathBuf::from(arg)),
         }
     }
     Ok(Command::Run(options))
 }
 
-/// Parses a `--dpi` value, which must be a finite number above zero.
+/// Parses a `--dpi` value, which must be a number from [`MIN_DPI`] to [`MAX_DPI`]. NaN and the
+/// infinities are outside that range.
 fn parse_dpi(text: &str) -> Result<f64, String> {
     let dpi: f64 = text
         .parse()
         .map_err(|_| format!("--dpi needs a number, not '{text}'"))?;
-    if dpi.is_finite() && dpi > 0.0 {
+    if (MIN_DPI..=MAX_DPI).contains(&dpi) {
         Ok(dpi)
     } else {
         Err(format!(
-            "--dpi must be a finite number above zero, not '{text}'"
+            "--dpi must be a number from {MIN_DPI} to {MAX_DPI}, not '{text}'"
         ))
     }
 }
@@ -145,8 +169,8 @@ struct App {
     entities: Vec<Entity>,
     /// The recent positions of the bodies, for their trails.
     trails: Trails,
-    /// The bodies' sRGB colours, in the same order.
-    colors: Vec<[u8; 3]>,
+    /// The bodies' linear RGB colours, in the same order.
+    colors: Vec<[f32; 3]>,
     dpi: Option<f64>,
     pixels_per_mm: f64,
     viewport: Option<Viewport>,
@@ -166,7 +190,7 @@ impl App {
         let (initial, colors) = scene
             .bodies
             .into_iter()
-            .map(|body| (body.entity, body.color))
+            .map(|body| (body.entity, scene::linear_rgb(body.color)))
             .unzip();
         Self {
             physics: scene.physics,
@@ -209,7 +233,8 @@ impl App {
         }
     }
 
-    /// Simulates the elapsed real time, then draws the bodies and asks for the next frame.
+    /// Simulates the elapsed real time, then sends the frame's parameters and the bodies' data to
+    /// the GPU, and asks for the next frame.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         let Some(window) = self.window.clone() else {
             return;
@@ -245,15 +270,15 @@ impl App {
         else {
             return;
         };
-        let vertices = scene::build(
-            &self.entities,
-            &self.colors,
-            &self.trails,
+        let params = scene::params(
             viewport,
             &self.settings,
             self.pixels_per_mm,
+            self.entities.len(),
+            self.trails.samples().len(),
         );
-        if let Err(error) = renderer.draw(&vertices) {
+        let data = scene::body_data(&self.entities, &self.colors, &self.trails);
+        if let Err(error) = renderer.draw(&params, &data) {
             self.fail(event_loop, error);
             return;
         }
@@ -362,25 +387,37 @@ fn simulated_seconds(
 }
 
 fn main() -> ExitCode {
-    let options = match parse_args(std::env::args().skip(1)) {
+    let options = match parse_args(std::env::args_os().skip(1)) {
         Ok(Command::Help) => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
+            let printed = write!(io::stdout(), "{USAGE}").and_then(|()| io::stdout().flush());
+            return if printed.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
         }
         Ok(Command::Run(options)) => options,
         Err(message) => {
-            eprintln!("gravity-viewer: {message}");
-            eprintln!("Try 'gravity-viewer --help' for more information.");
+            report("gravity-viewer", message);
+            let _ = writeln!(
+                io::stderr(),
+                "Try 'gravity-viewer --help' for more information."
+            );
             return ExitCode::from(2);
         }
     };
 
-    let path = options.scene.as_deref().unwrap_or(scene_file::DEFAULT_PATH);
-    let scene = match scene_file::load(path) {
+    let path = options
+        .scene
+        .unwrap_or_else(|| PathBuf::from(scene_file::DEFAULT_PATH));
+    let scene = match scene_file::load(&path) {
         Ok(scene) => scene,
         Err(message) => {
-            eprintln!("gravity-viewer: {message}");
-            eprintln!("Try 'gravity-viewer --help' for more information.");
+            report("gravity-viewer", message);
+            let _ = writeln!(
+                io::stderr(),
+                "Try 'gravity-viewer --help' for more information."
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -388,17 +425,23 @@ fn main() -> ExitCode {
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
         Err(error) => {
-            eprintln!("gravity-viewer: could not start the event loop: {error}");
+            report(
+                "gravity-viewer",
+                format_args!("could not start the event loop: {error}"),
+            );
             return ExitCode::FAILURE;
         }
     };
     let mut app = App::new(scene, options.dpi);
     if let Err(error) = event_loop.run_app(&mut app) {
-        eprintln!("gravity-viewer: the event loop failed: {error}");
+        report(
+            "gravity-viewer",
+            format_args!("the event loop failed: {error}"),
+        );
         return ExitCode::FAILURE;
     }
     if let Some(error) = app.error.take() {
-        eprintln!("gravity-viewer: {error}");
+        report("gravity-viewer", error);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -408,8 +451,8 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
     }
 
     /// The viewer settings for the tests: the values that the default scene file gives.
@@ -458,12 +501,24 @@ mod tests {
     }
 
     #[test]
-    fn dpi_must_be_a_positive_finite_number() {
+    fn dpi_must_be_a_number_from_1_to_100000() {
         assert!(parse_args(args(&["--dpi", "0"])).is_err());
+        assert!(parse_args(args(&["--dpi", "0.5"])).is_err());
         assert!(parse_args(args(&["--dpi", "-96"])).is_err());
+        assert!(parse_args(args(&["--dpi", "100000.5"])).is_err());
+        assert!(parse_args(args(&["--dpi", "1e9"])).is_err());
         assert!(parse_args(args(&["--dpi", "abc"])).is_err());
         assert!(parse_args(args(&["--dpi", "NaN"])).is_err());
         assert!(parse_args(args(&["--dpi", "inf"])).is_err());
+        for value in ["1", "1.0", "100000", "100000.0"] {
+            assert!(parse_args(args(&["--dpi", value])).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn dpi_error_names_the_range() {
+        let message = parse_args(args(&["--dpi", "0"])).expect_err("out of range");
+        assert!(message.contains("from 1 to 100000"), "{message}");
     }
 
     #[test]
@@ -475,7 +530,7 @@ mod tests {
     fn scene_file_is_a_positional_argument() {
         let expected = Ok(Command::Run(Options {
             dpi: Some(220.0),
-            scene: Some("a=b.toml".to_string()),
+            scene: Some(PathBuf::from("a=b.toml")),
         }));
         assert_eq!(parse_args(args(&["a=b.toml", "--dpi", "220"])), expected);
         assert_eq!(parse_args(args(&["--dpi=220", "a=b.toml"])), expected);
@@ -485,6 +540,40 @@ mod tests {
     fn unknown_options_and_extra_files_are_errors() {
         assert!(parse_args(args(&["--bogus"])).is_err());
         assert!(parse_args(args(&["a.toml", "b.toml"])).is_err());
+    }
+
+    #[test]
+    fn unknown_option_error_names_the_option() {
+        let message = parse_args(args(&["--bogus"])).expect_err("unknown");
+        assert_eq!(message, "unknown option '--bogus'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_scene_file_name_is_accepted() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = OsString::from_vec(b"scene-\xff.toml".to_vec());
+        let expected = Ok(Command::Run(Options {
+            dpi: None,
+            scene: Some(PathBuf::from(&name)),
+        }));
+        assert_eq!(parse_args([name]), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_options_are_errors_not_panics() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let option = OsString::from_vec(b"-\xff".to_vec());
+        assert!(parse_args([option]).is_err());
+
+        let dpi_value = OsString::from_vec(b"\xff".to_vec());
+        assert!(parse_args([OsString::from("--dpi"), dpi_value]).is_err());
+
+        let extra = OsString::from_vec(b"\xfe.toml".to_vec());
+        assert!(parse_args([OsString::from("a.toml"), extra]).is_err());
     }
 
     #[test]

@@ -7,7 +7,9 @@ license = "MIT"
 
 [dependencies]
 gravity = { path = ".." }
+gravity-viewer-shader = { path = "shader" }
 ash = "0.38"
 ash-window = "0.13"
 raw-window-handle = "0.6"
+spirv-std = "0.11.0"
 winit = "0.30"

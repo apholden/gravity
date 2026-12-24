@@ -16,9 +16,11 @@ Simulates the bodies in a TOML scene file (three by default) under mutual gravit
 - `src/`: library modules and the thin binary. See `src/CLAUDE.md`.
 - `scene.toml`: the default scene and its settings, which both binaries read from the working directory at run time.
 - `grid.toml`: another scene, an 11x11 grid of 121 bodies with random masses and offsets.
+- `relativity-grid.toml`: another scene, a 51x51 grid of 2,601 bodies collapsing under general relativity.
 - `precession.toml`: another scene, two bodies on orbits under general relativity, which shows the precession of the orbit's long axis. View it in the viewer.
 - `viewer/`: the `gravity-viewer` workspace member, a window that draws the bodies with Vulkan. See `viewer/CLAUDE.md`.
-- `.github/workflows/ci.yml`: runs the formatting check, clippy and the unit tests on every pull request.
+- `.github/workflows/ci.yml`: runs the formatting check, clippy, the unit tests and `cargo audit` on every pull request, and rebuilds the shader to check that `viewer/src/shader.spv` matches its source. The audit also runs weekly.
+- `.github/dependabot.yml`: monthly pull requests that update the crates and the pinned actions.
 - `.vscode/`: build, test and debug configuration. See `.vscode/CLAUDE.md`.
 
 ## Key facts

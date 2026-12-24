@@ -41,6 +41,15 @@ impl Simulation {
             self.softening_length,
         );
     }
+
+    /// Whether every body's position and velocity are finite. Bodies that are too
+    /// close or too heavy, or a time step that is too large, can take the state to infinity or NaN,
+    /// after which it means nothing.
+    pub fn is_finite(&self) -> bool {
+        self.entities
+            .iter()
+            .all(|e| e.x.is_finite() && e.y.is_finite() && e.v_x.is_finite() && e.v_y.is_finite())
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +196,35 @@ mod tests {
             py.abs() <= tol,
             "y momentum drifted to {py} (tolerance {tol})"
         );
+    }
+
+    #[test]
+    fn is_finite_is_false_when_any_position_or_velocity_is_not() {
+        let finite = || {
+            Simulation::new(
+                vec![Entity::new(1.0, 0.0, 0.0), Entity::new(1.0, 1.0, 1.0)],
+                DT,
+                Gravity::Newtonian,
+                0.0,
+            )
+        };
+        assert!(finite().is_finite());
+        assert!(Simulation::new(Vec::new(), DT, Gravity::Newtonian, 0.0).is_finite());
+
+        for (x, y, v_x, v_y) in [
+            (f64::NAN, 0.0, 0.0, 0.0),
+            (0.0, f64::INFINITY, 0.0, 0.0),
+            (0.0, 0.0, f64::NEG_INFINITY, 0.0),
+            (0.0, 0.0, 0.0, f64::NAN),
+        ] {
+            let mut sim = finite();
+            let body = &mut sim.entities[1];
+            body.x = x;
+            body.y = y;
+            body.v_x = v_x;
+            body.v_y = v_y;
+            assert!(!sim.is_finite(), "{x} {y} {v_x} {v_y}");
+        }
     }
 
     #[test]

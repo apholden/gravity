@@ -29,6 +29,11 @@ This reads `scene.toml` in the working directory. To simulate another scene, pas
 cargo run --release -- path/to/scene.toml
 ```
 
+The build targets the `x86-64-v3` CPU level (`.cargo/config.toml`), which enables AVX2 and FMA for
+the SIMD code. The binaries need a CPU with those, roughly Intel Haswell (2013) or AMD Excavator
+(2015) and later, and crash with an illegal instruction on older ones. A `RUSTFLAGS` environment
+variable overrides this setting.
+
 ## Scene files
 
 A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the
@@ -44,7 +49,8 @@ color = "#E69F00"
 ```
 
 - `mass`: kilograms, above zero.
-- `position`: `[x, y]` in metres. No two bodies may share a position.
+- `position`: `[x, y]` in metres. No two bodies may share a position, and each number
+  must fit in a 32-bit float (about 3.4e38).
 - `velocity`: optional, `[v_x, v_y]` in metres per second. Zero when omitted.
 - `color`: `"#RRGGBB"` in sRGB. Only the viewer uses it.
 
@@ -105,7 +111,7 @@ the angle somewhat.
 | ---------------------- | ---------------------------------------------------------------------------------------- | ------------------ |
 | `time_scale`           | Simulated seconds per real second.                                                       | `1_500.0`          |
 | `max_frame_seconds`    | Longest real gap between frames that is simulated, in seconds. A longer gap is a pause.  | `1.0`              |
-| `window_size`          | Initial width and height, in logical pixels.                                             | `[1280.0, 720.0]`  |
+| `window_size`          | Initial width and height, in logical pixels, each from 1 to 16384.                       | `[1280.0, 720.0]`  |
 | `background`           | Colour the window is cleared to, as `"#RRGGBB"` in sRGB.                                 | `"#191921"`        |
 | `dot_diameter_mm`      | Diameter of a body's dot, in millimetres.                                                | `4.0`              |
 | `arrow_seconds`        | Simulated seconds that a velocity arrow spans in length.                                 | `20_000.0`         |
@@ -130,16 +136,16 @@ cargo run -p gravity-viewer --release
 
 It also reads `scene.toml` by default. Add `-- path/to/scene.toml` to show another scene.
 
-It needs a Vulkan 1.2 driver with the Vulkan memory model, installed on the machine. The Vulkan
-loader is opened at run time, so building needs no Vulkan SDK. On Linux, `nix-shell` puts the
-loader and the Wayland and X11 libraries on `LD_LIBRARY_PATH`.
+It needs a Vulkan 1.2 driver with the Vulkan memory model and tessellation shaders, installed on
+the machine. The Vulkan loader is opened at run time, so building needs no Vulkan SDK. On Linux,
+`nix-shell` puts the loader and the Wayland and X11 libraries on `LD_LIBRARY_PATH`.
 
 Options:
 
 - `--dpi <number>`: the display's physical pixels per inch. Without it, the viewer assumes
   96 dpi times the window's scale factor, because winit cannot report the true density, so the
   dots may not be exactly `dot_diameter_mm`. Pass the panel's true density to make them exact.
-  The value must be finite and greater than zero.
+  The value must be from 1 to 100000.
 - `--help`: print the options.
 
 What it shows:
@@ -188,6 +194,7 @@ The `gravity` library and binary:
 - `physics`: the physical constants and the accelerations under each law of gravity.
 - `integrator`: the 4th-order Runge-Kutta step that advances all entities.
 - `simulation`: the `Simulation` that steps all entities through the integrator.
+- `message`: prints errors, with control characters escaped.
 - `scene_file`: the reader for TOML scene files: the `[cli]` and `[viewer]` settings and the bodies.
 - `format`: number and entity formatting, six significant digits.
 - `main.rs`: the binary, which prints the state of a scene's bodies with the `[cli]` settings.
@@ -195,22 +202,24 @@ The `gravity` library and binary:
 The `gravity-viewer` package in `viewer/`:
 
 - `main.rs`: the window and event loop, the `[viewer]` settings and the command-line options.
-- `renderer.rs`: the Vulkan renderer, which draws a vertex list each frame.
-- `scene.rs`: the triangles for the trails, dots and velocity arrows.
+- `renderer.rs`: the Vulkan renderer, which sends the bodies to the GPU and draws them each frame.
+- `scene.rs`: the data that the GPU is sent each frame, in model coordinates.
 - `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
-- `viewport.rs`: the mapping from metres to pixels and to Vulkan coordinates.
-- `shader/`: the shader crate, written with rust-gpu. Its compiled output is `src/shader.spv`,
-  which is committed so that a normal build needs only stable Rust. After any shader change,
-  regenerate it and commit `src/shader.spv`:
+- `viewport.rs`: the region that the window shows, and its scale.
+- `shader/`: the shader crate, written with rust-gpu. Its vertex shaders convert metres to pixels,
+  and its tessellation shaders build the trails, dots and velocity arrows. Its compiled output is
+  `src/shader.spv`, which is committed so that a normal build needs only stable Rust. After any
+  shader change, regenerate it and commit `src/shader.spv`:
 
 ```sh
 # Once: install the shader compiler. It pins its own nightly Rust toolchain.
 cargo install cargo-gpu --version 0.11.0 --locked
 
-# From the repository root: rebuild the shader and copy it into the crate.
+# From the repository root: rebuild the shader, then finish it and write it into the crate.
 cargo gpu build \
   --shader-crate viewer/shader \
   --target spirv-unknown-vulkan1.2 \
   --output-dir target/shader
-cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
+cargo run -p gravity-viewer-shader --example finish_shader -- \
+  target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 ```

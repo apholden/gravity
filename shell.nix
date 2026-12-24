@@ -19,9 +19,12 @@ pkgs.mkShell {
     rustc
     clippy
     rustfmt
+    rust-analyzer
   ];
 
-  shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+  shellHook = ''
+    export RUST_SRC_PATH="${pkgs.rustPlatform.rustLibSrc}"
+  '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath viewerLibraries}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   '';
 }

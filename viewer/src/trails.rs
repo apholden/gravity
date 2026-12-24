@@ -4,9 +4,11 @@ use std::collections::VecDeque;
 
 use gravity::entity::Entity;
 
-/// The most samples that are kept for a trail, which bounds the work per frame.
+/// The number of samples that a trail aims to keep, which bounds the work per frame.
 ///
 /// A new sample is kept only when at least `seconds / MAX_SAMPLES` has passed since the last one.
+/// Rounding can defeat that spacing, so [`Trails::advance`] also caps the count at `MAX_SAMPLES`
+/// plus two, which is the most that the trail can keep.
 const MAX_SAMPLES: usize = 1024;
 
 /// The positions of all bodies at one simulated time.
@@ -55,11 +57,6 @@ impl Trails {
         }
     }
 
-    /// The simulated seconds that a trail spans.
-    pub fn seconds(&self) -> f64 {
-        self.seconds
-    }
-
     /// Clears the trails and records the bodies' positions at time zero.
     pub fn start(&mut self, entities: &[Entity]) {
         self.samples.clear();
@@ -98,10 +95,17 @@ impl Trails {
         while self.samples.len() >= 2 && self.now - self.samples[1].time >= self.seconds {
             self.samples.pop_front();
         }
+
+        // The spacing above can be defeated by rounding, for example when both `seconds` and `dt`
+        // are the smallest subnormal, so bound the count directly as well.
+        while self.samples.len() > MAX_SAMPLES + 2 {
+            self.samples.pop_front();
+        }
     }
 
-    /// The kept samples, oldest first, each with its age in simulated seconds.
-    pub fn samples(&self) -> impl Iterator<Item = TrailSample<'_>> {
+    /// The kept samples, oldest first, each with its age in simulated seconds. The iterator runs
+    /// from either end, so the caller can take the newest first with `rev`.
+    pub fn samples(&self) -> impl DoubleEndedIterator<Item = TrailSample<'_>> + ExactSizeIterator {
         self.samples.iter().map(|sample| TrailSample {
             age: self.now - sample.time,
             positions: &sample.positions,
@@ -193,5 +197,39 @@ mod tests {
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].age, 0.0);
         assert_eq!(samples[0].positions, [(5.0, 0.0), (-5.0, 1.0)]);
+    }
+
+    #[test]
+    fn sample_count_stays_bounded_when_rounding_defeats_the_spacing() {
+        // With both `seconds` and `dt` at the smallest subnormal, `seconds / MAX_SAMPLES` rounds
+        // to zero, so every step would be due.
+        let tiny = f64::from_bits(1);
+        let entities = [Entity::new(1.0, 0.0, 0.0)];
+        let mut trails = Trails::new(tiny);
+        trails.start(&entities);
+        for _ in 0..10_000 {
+            trails.advance(tiny, &entities);
+            assert!(trails.samples().len() <= MAX_SAMPLES + 2);
+        }
+    }
+
+    #[test]
+    fn advance_drops_the_oldest_samples_above_the_bound() {
+        // Samples that are not spaced out, as rounding could leave them: `seconds` is so large
+        // that no sample is old enough to prune, so only the count bound applies.
+        let entities = [Entity::new(1.0, 0.0, 0.0)];
+        let mut trails = Trails::new(1e300);
+        for i in 0..(MAX_SAMPLES + 10) {
+            trails.samples.push_back(Sample {
+                time: i as f64,
+                positions: positions_of(&entities),
+            });
+        }
+        trails.now = (MAX_SAMPLES + 9) as f64;
+
+        trails.advance(0.0, &entities);
+
+        assert_eq!(trails.samples.len(), MAX_SAMPLES + 2);
+        assert_eq!(trails.samples.front().map(|s| s.time), Some(8.0));
     }
 }

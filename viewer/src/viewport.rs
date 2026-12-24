@@ -1,5 +1,5 @@
-//! Maps world positions, in metres with y pointing up, onto a window in pixels and onto Vulkan
-//! normalised device coordinates.
+//! Fits the window's view of the world, in metres with y pointing up, to a window in pixels. The
+//! view is sent to the GPU as its centre and scale, and the vertex shaders do the mapping.
 
 use gravity::entity::Entity;
 use gravity::scene_file::ViewportBounds;
@@ -12,11 +12,12 @@ const FILL_FRACTION: f64 = 0.9;
 /// The scale then makes this extent span [`FILL_FRACTION`] of the smaller window side.
 const FALLBACK_EXTENT_METRES: f64 = 1.0;
 
-/// A mapping from world metres to window pixels, fitted to the bodies' initial positions or to
-/// the region that the scene file gives.
+/// The view of the world, fitted to the bodies' initial positions or to the region that the scene
+/// file gives: its centre in metres, and its scale in pixels per metre for a window of a given
+/// size.
 ///
 /// Pixels have their origin at the top left, with y pointing down. The world's y axis points up,
-/// so the mapping flips it.
+/// so the shaders flip it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewport {
     /// Pixels per metre.
@@ -124,36 +125,22 @@ impl Viewport {
         self.scale
     }
 
-    /// Converts a world position in metres to a pixel position, with the origin at the top left
-    /// and y pointing down.
-    pub fn to_pixels(&self, x: f64, y: f64) -> (f64, f64) {
-        (
-            self.width / 2.0 + (x - self.centre_x) * self.scale,
-            self.height / 2.0 - (y - self.centre_y) * self.scale,
-        )
+    /// Returns the world x and y of the centre of the window, in metres.
+    pub fn centre(&self) -> (f64, f64) {
+        (self.centre_x, self.centre_y)
     }
 
-    /// Converts a pixel position to Vulkan normalised device coordinates.
-    ///
-    /// (-1, -1) is the top left of the window and (1, 1) is the bottom right. A window with no
-    /// size maps every point to the centre (0, 0).
-    pub fn to_ndc(&self, px: (f64, f64)) -> [f32; 2] {
-        [ndc_axis(px.0, self.width), ndc_axis(px.1, self.height)]
-    }
-}
-
-/// Maps one pixel coordinate in `0..=size` to `-1..=1`.
-fn ndc_axis(p: f64, size: f64) -> f32 {
-    if size > 0.0 {
-        (2.0 * p / size - 1.0) as f32
-    } else {
-        0.0
+    /// Returns the window's width and height in physical pixels.
+    pub fn size(&self) -> (f64, f64) {
+        (self.width, self.height)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gravity_viewer_shader::{split, to_pixels as shader_to_pixels, Params};
+    use spirv_std::glam::vec2;
 
     /// Asserts that `actual` is within the absolute tolerance `tol` of `expected`.
     fn assert_close(actual: f64, expected: f64, tol: f64) {
@@ -161,6 +148,37 @@ mod tests {
             (actual - expected).abs() <= tol,
             "expected {expected}, got {actual} (tolerance {tol})"
         );
+    }
+
+    /// The tolerance for pixel positions, which the shader computes in `f32`.
+    const PIXEL_TOLERANCE: f64 = 1e-3;
+
+    /// Asserts that the pixel position `actual` is within [`PIXEL_TOLERANCE`] of `expected`.
+    fn assert_pixels(actual: (f64, f64), expected: (f64, f64)) {
+        assert_close(actual.0, expected.0, PIXEL_TOLERANCE);
+        assert_close(actual.1, expected.1, PIXEL_TOLERANCE);
+    }
+
+    /// The pixel position of the world point (`x`, `y`), from the shader's own `to_pixels`.
+    ///
+    /// The viewport's centre and the point are each split into a high and a low part, and the
+    /// parameters hold the viewport's centre, size and scale, as the GPU receives them.
+    fn to_pixels(vp: &Viewport, x: f64, y: f64) -> (f64, f64) {
+        let (centre_x, centre_y) = vp.centre();
+        let (width, height) = vp.size();
+        let (centre_x_high, centre_x_low) = split(centre_x);
+        let (centre_y_high, centre_y_low) = split(centre_y);
+        let params = Params {
+            centre_high: vec2(centre_x_high, centre_y_high),
+            centre_low: vec2(centre_x_low, centre_y_low),
+            window: vec2(width as f32, height as f32),
+            scale: vp.scale() as f32,
+            ..Default::default()
+        };
+        let (x_high, x_low) = split(x);
+        let (y_high, y_low) = split(y);
+        let pixels = shader_to_pixels(vec2(x_high, y_high), vec2(x_low, y_low), &params);
+        (f64::from(pixels.x), f64::from(pixels.y))
     }
 
     /// Two bodies spanning 2 m in x and 1 m in y, from (-1, 0) to (1, 1).
@@ -174,9 +192,9 @@ mod tests {
         let vp = Viewport::fit(&wide_box(), 1600.0, 400.0);
 
         assert_close(vp.scale(), 360.0, 1e-9);
-        let (_, top) = vp.to_pixels(0.0, 1.0);
-        let (_, bottom) = vp.to_pixels(0.0, 0.0);
-        assert_close(bottom - top, 0.9 * 400.0, 1e-9);
+        let (_, top) = to_pixels(&vp, 0.0, 1.0);
+        let (_, bottom) = to_pixels(&vp, 0.0, 0.0);
+        assert_close(bottom - top, 0.9 * 400.0, PIXEL_TOLERANCE);
     }
 
     #[test]
@@ -185,9 +203,9 @@ mod tests {
         let vp = Viewport::fit(&wide_box(), 400.0, 1600.0);
 
         assert_close(vp.scale(), 180.0, 1e-9);
-        let (left, _) = vp.to_pixels(-1.0, 0.0);
-        let (right, _) = vp.to_pixels(1.0, 0.0);
-        assert_close(right - left, 0.9 * 400.0, 1e-9);
+        let (left, _) = to_pixels(&vp, -1.0, 0.0);
+        let (right, _) = to_pixels(&vp, 1.0, 0.0);
+        assert_close(right - left, 0.9 * 400.0, PIXEL_TOLERANCE);
     }
 
     #[test]
@@ -195,10 +213,10 @@ mod tests {
         for (width, height) in [(1600.0, 400.0), (400.0, 1600.0), (1000.0, 1000.0)] {
             let vp = Viewport::fit(&wide_box(), width, height);
 
-            let (left, top) = vp.to_pixels(-1.0, 1.0);
-            let (right, bottom) = vp.to_pixels(1.0, 0.0);
-            assert_close((left + right) / 2.0, width / 2.0, 1e-9);
-            assert_close((top + bottom) / 2.0, height / 2.0, 1e-9);
+            let (left, top) = to_pixels(&vp, -1.0, 1.0);
+            let (right, bottom) = to_pixels(&vp, 1.0, 0.0);
+            assert_close((left + right) / 2.0, width / 2.0, PIXEL_TOLERANCE);
+            assert_close((top + bottom) / 2.0, height / 2.0, PIXEL_TOLERANCE);
         }
     }
 
@@ -207,17 +225,15 @@ mod tests {
         let entities = vec![Entity::new(1.0, 10.0, 20.0), Entity::new(1.0, 14.0, 22.0)];
         let vp = Viewport::fit(&entities, 800.0, 600.0);
 
-        let (x, y) = vp.to_pixels(12.0, 21.0);
-        assert_close(x, 400.0, 1e-9);
-        assert_close(y, 300.0, 1e-9);
+        assert_pixels(to_pixels(&vp, 12.0, 21.0), (400.0, 300.0));
     }
 
     #[test]
     fn y_axis_is_flipped() {
         let vp = Viewport::fit(&wide_box(), 800.0, 600.0);
 
-        let (_, low) = vp.to_pixels(0.0, -0.5);
-        let (_, high) = vp.to_pixels(0.0, 0.5);
+        let (_, low) = to_pixels(&vp, 0.0, -0.5);
+        let (_, high) = to_pixels(&vp, 0.0, 0.5);
         assert!(
             high < low,
             "higher world y must be nearer the top ({high} vs {low})"
@@ -228,29 +244,17 @@ mod tests {
     fn x_axis_is_not_flipped() {
         let vp = Viewport::fit(&wide_box(), 800.0, 600.0);
 
-        let (left, _) = vp.to_pixels(-0.5, 0.0);
-        let (right, _) = vp.to_pixels(0.5, 0.0);
+        let (left, _) = to_pixels(&vp, -0.5, 0.0);
+        let (right, _) = to_pixels(&vp, 0.5, 0.0);
         assert!(left < right);
     }
 
     #[test]
-    fn ndc_corners_are_the_window_corners() {
+    fn centre_and_size_describe_the_window() {
         let vp = Viewport::fit(&wide_box(), 800.0, 600.0);
 
-        assert_eq!(vp.to_ndc((0.0, 0.0)), [-1.0, -1.0]);
-        assert_eq!(vp.to_ndc((800.0, 0.0)), [1.0, -1.0]);
-        assert_eq!(vp.to_ndc((0.0, 600.0)), [-1.0, 1.0]);
-        assert_eq!(vp.to_ndc((800.0, 600.0)), [1.0, 1.0]);
-        assert_eq!(vp.to_ndc((400.0, 300.0)), [0.0, 0.0]);
-    }
-
-    #[test]
-    fn ndc_top_is_negative_y() {
-        let vp = Viewport::fit(&wide_box(), 800.0, 600.0);
-
-        let (_, top) = vp.to_pixels(0.0, 0.5);
-        let (_, bottom) = vp.to_pixels(0.0, -0.5);
-        assert!(vp.to_ndc((0.0, top))[1] < vp.to_ndc((0.0, bottom))[1]);
+        assert_eq!(vp.centre(), (0.0, 0.5));
+        assert_eq!(vp.size(), (800.0, 600.0));
     }
 
     #[test]
@@ -259,7 +263,7 @@ mod tests {
 
         // Both extents are zero, so a 1 m extent spans 90% of the smaller side (800 px).
         assert_close(vp.scale(), 0.9 * 800.0, 1e-9);
-        assert_eq!(vp.to_pixels(5.0, -7.0), (500.0, 400.0));
+        assert_pixels(to_pixels(&vp, 5.0, -7.0), (500.0, 400.0));
     }
 
     #[test]
@@ -267,7 +271,7 @@ mod tests {
         let vp = Viewport::fit(&[], 1000.0, 800.0);
 
         assert!(vp.scale().is_finite());
-        assert_eq!(vp.to_pixels(0.0, 0.0), (500.0, 400.0));
+        assert_pixels(to_pixels(&vp, 0.0, 0.0), (500.0, 400.0));
     }
 
     #[test]
@@ -280,12 +284,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_window_gives_finite_scale_and_centre_ndc() {
+    fn zero_window_gives_zero_scale() {
         let vp = Viewport::fit(&wide_box(), 0.0, 0.0);
 
         assert!(vp.scale().is_finite());
         assert_eq!(vp.scale(), 0.0);
-        assert_eq!(vp.to_ndc((0.0, 0.0)), [0.0, 0.0]);
     }
 
     #[test]
@@ -333,8 +336,8 @@ mod tests {
         };
         let vp = Viewport::show(&region, 800.0, 400.0);
 
-        assert_eq!(vp.to_pixels(-2.0, -1.0), (0.0, 400.0));
-        assert_eq!(vp.to_pixels(2.0, 1.0), (800.0, 0.0));
+        assert_pixels(to_pixels(&vp, -2.0, -1.0), (0.0, 400.0));
+        assert_pixels(to_pixels(&vp, 2.0, 1.0), (800.0, 0.0));
     }
 
     #[test]
@@ -343,8 +346,8 @@ mod tests {
 
         // Scale 400 / 2 = 200 px per metre, limited by height, so the region is 400 px wide.
         assert_close(vp.scale(), 200.0, 1e-9);
-        assert_eq!(vp.to_pixels(-1.0, 1.0), (600.0, 0.0));
-        assert_eq!(vp.to_pixels(1.0, -1.0), (1000.0, 400.0));
+        assert_pixels(to_pixels(&vp, -1.0, 1.0), (600.0, 0.0));
+        assert_pixels(to_pixels(&vp, 1.0, -1.0), (1000.0, 400.0));
     }
 
     #[test]
@@ -352,16 +355,16 @@ mod tests {
         let vp = Viewport::show(&square_region(), 400.0, 1600.0);
 
         assert_close(vp.scale(), 200.0, 1e-9);
-        assert_eq!(vp.to_pixels(-1.0, 1.0), (0.0, 600.0));
-        assert_eq!(vp.to_pixels(1.0, -1.0), (400.0, 1000.0));
+        assert_pixels(to_pixels(&vp, -1.0, 1.0), (0.0, 600.0));
+        assert_pixels(to_pixels(&vp, 1.0, -1.0), (400.0, 1000.0));
     }
 
     #[test]
     fn region_y_axis_is_flipped() {
         let vp = Viewport::show(&square_region(), 800.0, 600.0);
 
-        let (_, high) = vp.to_pixels(0.0, 0.5);
-        let (_, low) = vp.to_pixels(0.0, -0.5);
+        let (_, high) = to_pixels(&vp, 0.0, 0.5);
+        let (_, low) = to_pixels(&vp, 0.0, -0.5);
         assert!(
             high < low,
             "higher world y must be nearer the top ({high} vs {low})"

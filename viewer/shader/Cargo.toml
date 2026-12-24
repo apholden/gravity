@@ -9,7 +9,17 @@ publish = false
 [dependencies]
 spirv-std = "0.11.0"
 
+# The last step of building the shader, which runs on the CPU. `cargo test` runs its tests, which
+# check that the committed shader went through it.
+[[example]]
+name = "finish_shader"
+test = true
+
 [lints.rust]
 # The spirv attribute macros expand to code gated on `target_arch = "spirv"`, which rustc does not
 # know about when checking this crate for the host.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("spirv"))'] }
+
+# rust-gpu does not add the capability that the tessellation stages need by itself.
+[package.metadata.rust-gpu.build]
+capabilities = ["Tessellation"]
