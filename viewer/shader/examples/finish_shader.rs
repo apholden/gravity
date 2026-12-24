@@ -28,21 +28,32 @@ const BUILT_IN_TESS_LEVEL_OUTER: u32 = 11;
 /// The built-in `TessLevelInner`.
 const BUILT_IN_TESS_LEVEL_INNER: u32 = 12;
 
-/// Calls `visit` with each well-formed instruction after the header, in order.
+/// Calls `visit` with each instruction after the header, in order.
 ///
-/// Returns the index of the first word that is not part of such an instruction: the end of the
-/// module, or the start of an instruction whose word count is zero or runs past the end.
-fn for_each_instruction(code: &[u32], mut visit: impl FnMut(&[u32])) -> usize {
-    let mut at = HEADER_WORDS.min(code.len());
+/// Returns an error if the code has no full header, or if an instruction has a word count of zero
+/// or runs past the end of the code. The error names the index of the word where the walk stopped.
+fn for_each_instruction(code: &[u32], mut visit: impl FnMut(&[u32])) -> Result<(), String> {
+    if code.len() < HEADER_WORDS {
+        return Err(format!(
+            "word {}: the header is shorter than {HEADER_WORDS} words",
+            code.len()
+        ));
+    }
+    let mut at = HEADER_WORDS;
     while at < code.len() {
         let count = (code[at] >> 16) as usize;
-        if count == 0 || count > code.len() - at {
-            break;
+        if count == 0 {
+            return Err(format!("word {at}: instruction has a word count of zero"));
+        }
+        if count > code.len() - at {
+            return Err(format!(
+                "word {at}: instruction of {count} words runs past the end of the module"
+            ));
         }
         visit(&code[at..at + count]);
         at += count;
     }
-    at
+    Ok(())
 }
 
 /// The opcode of an instruction, from its first word.
@@ -75,28 +86,27 @@ fn patch_id(words: &[u32]) -> Option<u32> {
 /// Returns the words of `code` with an `OpDecorate <id> Patch` added after each `OpDecorate` of
 /// a tessellation level built-in, for each id that is not already decorated `Patch`.
 ///
-/// The module is otherwise unchanged. A word count of zero, or one that runs past the end of the
-/// code, stops the walk, and the words from there on are copied unchanged. Applying the function
-/// again adds nothing.
-fn decorate_patch_levels(code: &[u32]) -> Vec<u32> {
+/// The module is otherwise unchanged. Applying the function again adds nothing.
+///
+/// Returns an error if `code` is malformed, as `for_each_instruction` reports.
+fn decorate_patch_levels(code: &[u32]) -> Result<Vec<u32>, String> {
     let mut patched: HashSet<u32> = HashSet::new();
     for_each_instruction(code, |words| {
         if let Some(id) = patch_id(words) {
             patched.insert(id);
         }
-    });
+    })?;
 
-    let mut out = code[..HEADER_WORDS.min(code.len())].to_vec();
-    let end = for_each_instruction(code, |words| {
+    let mut out = code[..HEADER_WORDS].to_vec();
+    for_each_instruction(code, |words| {
         out.extend_from_slice(words);
         if let Some(id) = tess_level_id(words) {
             if patched.insert(id) {
                 out.extend_from_slice(&[(3 << 16) | OP_DECORATE, id, DECORATION_PATCH]);
             }
         }
-    });
-    out.extend_from_slice(&code[end..]);
-    out
+    })?;
+    Ok(out)
 }
 
 /// Reads the words of a little-endian SPIR-V module, which is what rust-gpu writes.
@@ -120,7 +130,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let bytes = std::fs::read(input).map_err(|e| format!("could not read {input}: {e}"))?;
     let code = from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?;
-    std::fs::write(output, to_bytes(&decorate_patch_levels(&code)))
+    let finished = decorate_patch_levels(&code).map_err(|e| format!("{input}: {e}"))?;
+    std::fs::write(output, to_bytes(&finished))
         .map_err(|e| format!("could not write {output}: {e}"))?;
     Ok(())
 }
@@ -176,7 +187,7 @@ mod tests {
             ]
             .concat(),
         );
-        assert_eq!(decorate_patch_levels(&code), expected);
+        assert_eq!(decorate_patch_levels(&code), Ok(expected));
     }
 
     #[test]
@@ -184,7 +195,7 @@ mod tests {
         // `Position` (0) is not a tessellation level, and nor is a `Location` decoration.
         let code = module(&[built_in(7, 0), location(8, 1)].concat());
 
-        assert_eq!(decorate_patch_levels(&code), code);
+        assert_eq!(decorate_patch_levels(&code), Ok(code));
     }
 
     #[test]
@@ -197,7 +208,7 @@ mod tests {
             .concat(),
         );
 
-        assert_eq!(decorate_patch_levels(&code), code);
+        assert_eq!(decorate_patch_levels(&code), Ok(code));
     }
 
     #[test]
@@ -210,7 +221,7 @@ mod tests {
             .concat(),
         );
 
-        let patched = decorate_patch_levels(&code);
+        let patched = decorate_patch_levels(&code).unwrap();
         assert_eq!(patched.iter().filter(|&&w| w == 14).count(), 3);
     }
 
@@ -224,34 +235,43 @@ mod tests {
             .concat(),
         );
 
-        let once = decorate_patch_levels(&code);
-        assert_eq!(decorate_patch_levels(&once), once);
+        let once = decorate_patch_levels(&code).unwrap();
+        assert_eq!(decorate_patch_levels(&once).unwrap(), once);
     }
 
     #[test]
-    fn a_zero_word_count_stops_the_walk_and_copies_the_rest() {
+    fn a_zero_word_count_is_an_error() {
         // The first instruction has word count zero, and a level follows it.
         let mut code = module(&[]);
         code.push(0);
         code.extend_from_slice(&built_in(14, BUILT_IN_TESS_LEVEL_OUTER));
 
-        assert_eq!(decorate_patch_levels(&code), code);
+        assert_eq!(
+            decorate_patch_levels(&code),
+            Err("word 5: instruction has a word count of zero".to_string())
+        );
     }
 
     #[test]
-    fn a_truncated_instruction_stops_the_walk_and_copies_the_rest() {
+    fn a_truncated_instruction_is_an_error() {
         // A `Decorate` that claims five words but has four, so the walk must stop before it.
-        let mut code = module(&[location(16, 0)].concat());
+        let mut code = module(&location(16, 0));
         code.extend_from_slice(&[(5 << 16) | OP_DECORATE, 14, DECORATION_BUILT_IN, 11]);
 
-        assert_eq!(decorate_patch_levels(&code), code);
+        assert_eq!(
+            decorate_patch_levels(&code),
+            Err("word 9: instruction of 5 words runs past the end of the module".to_string())
+        );
     }
 
     #[test]
-    fn a_code_without_a_full_header_is_copied() {
+    fn a_code_without_a_full_header_is_an_error() {
         let code = vec![0x0723_0203, 0x0001_0500];
 
-        assert_eq!(decorate_patch_levels(&code), code);
+        assert_eq!(
+            decorate_patch_levels(&code),
+            Err("word 2: the header is shorter than 5 words".to_string())
+        );
     }
 
     #[test]
@@ -275,10 +295,11 @@ mod tests {
         let mut levels = 0;
         for_each_instruction(&code, |words| {
             levels += usize::from(tess_level_id(words).is_some());
-        });
+        })
+        .expect("the committed shader is well-formed");
         assert!(levels > 0, "the shader writes tessellation levels");
         assert!(
-            decorate_patch_levels(&code) == code,
+            decorate_patch_levels(&code).unwrap() == code,
             "viewer/src/shader.spv has no Patch decorations: run the finish_shader example"
         );
     }
