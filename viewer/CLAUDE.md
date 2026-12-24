@@ -52,6 +52,9 @@ cargo run -p gravity-viewer-shader --example finish_shader -- \
 - `arrow_seconds` sets arrow length: speed times `arrow_seconds` times the viewport scale, so the tip is where the body would be after 20,000 simulated seconds in the default scene. Arrows are drawn in the body's colour.
 - The `[viewer]` settings live only in the scene file, with no defaults in the code. Both programs require every key except the optional `viewport`, so `scene.toml` must give all the required ones.
 - `ash` uses its default `loaded` feature, so `libvulkan` is opened at run time and the build needs no Vulkan SDK.
-- Every `unsafe` block has a `// SAFETY:` comment. The renderer waits for device idle before destroying anything, and it destroys the surface before the window.
+- Every `unsafe` block has a `// SAFETY:` comment. The renderer waits for the device to be idle before destroying anything, apart from a frame's body buffer, for which it waits for that frame's fence. It destroys the surface before the window.
+- Every Vulkan object goes into `Context` or `Renderer` as soon as it is created, so that their `Drop` frees it when a later step fails. Handles that do not exist yet are null, which Vulkan's destroy functions ignore.
+- An error from `Renderer::draw` is final: later calls fail at once, because the frame's fence and semaphore may be in a state that the next frame would wait on forever.
+- The frames in flight share one multisampled image, so the render pass dependency needs its source access mask. Only synchronization validation reports it when it is missing.
 - Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
 - Unit tests go in a `#[cfg(test)] mod tests` at the bottom of each module.

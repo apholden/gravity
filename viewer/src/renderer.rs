@@ -16,7 +16,7 @@
 
 use std::error::Error;
 use std::ffi::{c_char, c_void, CStr};
-use std::io::Cursor;
+use std::io::{self, Cursor, Write};
 use std::mem::size_of;
 use std::ptr;
 use std::sync::Arc;
@@ -131,6 +131,21 @@ struct DeviceChoice {
     portability: bool,
 }
 
+/// The Vulkan instance and the objects that belong to it rather than to a device.
+///
+/// It exists from the moment the instance does, so that a failure while the renderer is being
+/// created frees whatever was created before it.
+struct Context {
+    instance: Instance,
+    debug: Option<DebugMessenger>,
+    surface: vk::SurfaceKHR,
+    surface_loader: khr::surface::Instance,
+    /// Owns the loaded Vulkan library, which every other object calls into.
+    entry: Entry,
+    /// The window that `surface` draws to, which must outlive it.
+    window: Arc<Window>,
+}
+
 /// Draws the trails, dots and arrows of bodies to a window with Vulkan.
 ///
 /// Create one with [`Renderer::new`], tell it about window size changes with [`Renderer::resize`]
@@ -163,18 +178,70 @@ pub struct Renderer {
     pipelines: Pipelines,
     /// The largest storage buffer, in bytes, that the device allows.
     max_storage_buffer_range: u64,
+    /// The largest window, in pixels, that the device can draw to.
+    max_extent: vk::Extent2D,
     command_pool: vk::CommandPool,
     frames: Vec<Frame>,
     frame_index: usize,
     needs_recreate: bool,
-    debug: Option<DebugMessenger>,
-    surface: vk::SurfaceKHR,
-    surface_loader: khr::surface::Instance,
+    /// Whether a frame has failed, after which nothing more is drawn: see [`Renderer::draw`].
+    failed: bool,
     swapchain_loader: khr::swapchain::Device,
     device: Device,
-    instance: Instance,
-    entry: Entry,
-    window: Arc<Window>,
+    context: Context,
+}
+
+impl Context {
+    /// Loads the Vulkan library, and creates an instance and a surface for `window`.
+    fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+        let display = window.display_handle()?.as_raw();
+        let window_handle = window.window_handle()?.as_raw();
+
+        // SAFETY: loads the system Vulkan loader. The entry is kept in the context, whose `Drop`
+        // destroys the instance before the library is unloaded.
+        let entry = unsafe { Entry::load() }
+            .map_err(|e| format!("could not load the Vulkan library: {e}"))?;
+        let (instance, validation) = create_instance(&entry, display)?;
+        let mut context = Self {
+            debug: None,
+            surface: vk::SurfaceKHR::null(),
+            surface_loader: khr::surface::Instance::new(&entry, &instance),
+            instance,
+            entry,
+            window,
+        };
+        context.debug = create_debug_messenger(&context.entry, &context.instance, validation)?;
+        // SAFETY: the display and window handles come from `window`, which the context keeps
+        // alive, and the surface is destroyed in `Drop` before the window.
+        context.surface = unsafe {
+            ash_window::create_surface(
+                &context.entry,
+                &context.instance,
+                display,
+                window_handle,
+                None,
+            )
+        }
+        .map_err(|e| format!("could not create a Vulkan surface: {e:?}"))?;
+        Ok(context)
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: the renderer destroys its device before its context, so nothing uses these
+        // objects. Each is destroyed once, before the instance, and the surface may be null. The
+        // library and the window are fields, which are dropped after this.
+        unsafe {
+            self.surface_loader.destroy_surface(self.surface, None);
+            if let Some(debug) = self.debug.take() {
+                debug
+                    .loader
+                    .destroy_debug_utils_messenger(debug.messenger, None);
+            }
+            self.instance.destroy_instance(None);
+        }
+    }
 }
 
 impl Renderer {
@@ -184,29 +251,11 @@ impl Renderer {
     /// This loads the Vulkan library at run time, creates an instance and a surface for the window,
     /// picks a device, and builds the swapchain and pipeline. It fails with a message, rather than
     /// panicking, when there is no Vulkan library or no suitable device. If it fails part way, the
-    /// objects created so far are not freed, because the caller is expected to exit.
+    /// objects created so far are freed.
     pub fn new(window: Arc<Window>, clear_color: [f32; 3]) -> Result<Self, Box<dyn Error>> {
-        let display = window.display_handle()?.as_raw();
-        let window_handle = window.window_handle()?.as_raw();
-
-        // SAFETY: loads the system Vulkan loader. The returned entry is kept for the renderer's
-        // whole life, so the function pointers it hands out stay valid.
-        let entry = unsafe { Entry::load() }
-            .map_err(|e| format!("could not load the Vulkan library: {e}"))?;
-
-        let (instance, validation) = create_instance(&entry, display)?;
-        let debug = create_debug_messenger(&entry, &instance, validation)?;
-
-        let surface_loader = khr::surface::Instance::new(&entry, &instance);
-        // SAFETY: the display and window handles come from `window`, which the renderer keeps
-        // alive, and the surface is destroyed in `Drop` before the window.
-        let surface =
-            unsafe { ash_window::create_surface(&entry, &instance, display, window_handle, None) }
-                .map_err(|e| format!("could not create a Vulkan surface: {e:?}"))?;
-
-        let choice = select_device(&instance, &surface_loader, surface)?;
-        let (device, graphics_queue, present_queue) = create_device(&instance, &choice)?;
-        let swapchain_loader = khr::swapchain::Device::new(&instance, &device);
+        let context = Context::new(window)?;
+        let instance = &context.instance;
+        let choice = select_device(instance, &context.surface_loader, context.surface)?;
 
         // SAFETY: `choice.physical` was enumerated from this instance.
         let memory_properties =
@@ -214,34 +263,21 @@ impl Renderer {
         // SAFETY: `choice.physical` was enumerated from this instance.
         let limits = unsafe { instance.get_physical_device_properties(choice.physical) }.limits;
         let samples = choose_samples(limits.framebuffer_color_sample_counts);
-        let max_storage_buffer_range = u64::from(limits.max_storage_buffer_range);
 
+        // SAFETY: the physical device and surface belong to this instance.
         let surface_formats = unsafe {
-            // SAFETY: the physical device and surface belong to this instance.
-            surface_loader.get_physical_device_surface_formats(choice.physical, surface)
+            context
+                .surface_loader
+                .get_physical_device_surface_formats(choice.physical, context.surface)
         }
         .map_err(|e| format!("could not query the surface formats: {e:?}"))?;
         let surface_format =
             choose_surface_format(&surface_formats).ok_or("the surface reports no formats")?;
 
-        let render_pass = create_render_pass(&device, surface_format.format, samples)?;
-        let descriptor_set_layout = create_descriptor_set_layout(&device)?;
-        let pipeline_layout = create_pipeline_layout(&device, descriptor_set_layout)?;
-        let pipelines = create_pipelines(&device, pipeline_layout, render_pass, samples)?;
+        let (device, graphics_queue, present_queue) = create_device(instance, &choice)?;
 
-        let command_pool = {
-            let info = vk::CommandPoolCreateInfo::default()
-                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
-                .queue_family_index(choice.graphics_family);
-            // SAFETY: the device is valid and the family index is one it was created with.
-            unsafe { device.create_command_pool(&info, None) }
-                .map_err(|e| format!("could not create a command pool: {e:?}"))?
-        };
-        let descriptor_pool = create_descriptor_pool(&device)?;
-        let descriptor_sets =
-            allocate_descriptor_sets(&device, descriptor_pool, descriptor_set_layout)?;
-        let frames = create_frames(&device, command_pool, &descriptor_sets)?;
-
+        // From here on `Drop` frees the device and its objects, so each object goes into the
+        // renderer as soon as it exists. Destroying a null handle does nothing.
         let mut renderer = Self {
             physical: choice.physical,
             memory_properties,
@@ -258,27 +294,92 @@ impl Renderer {
             color: None,
             framebuffers: Vec::new(),
             render_finished: Vec::new(),
-            render_pass,
-            descriptor_set_layout,
-            descriptor_pool,
-            pipeline_layout,
-            pipelines,
-            command_pool,
-            max_storage_buffer_range,
-            frames,
+            render_pass: vk::RenderPass::null(),
+            descriptor_set_layout: vk::DescriptorSetLayout::null(),
+            descriptor_pool: vk::DescriptorPool::null(),
+            pipeline_layout: vk::PipelineLayout::null(),
+            pipelines: Pipelines {
+                trails: vk::Pipeline::null(),
+                dots: vk::Pipeline::null(),
+                arrows: vk::Pipeline::null(),
+            },
+            command_pool: vk::CommandPool::null(),
+            max_storage_buffer_range: u64::from(limits.max_storage_buffer_range),
+            max_extent: max_extent(&limits),
+            frames: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
             frame_index: 0,
             needs_recreate: true,
-            debug,
-            surface,
-            surface_loader,
-            swapchain_loader,
+            failed: false,
+            swapchain_loader: khr::swapchain::Device::new(instance, &device),
             device,
-            instance,
-            entry,
-            window,
+            context,
         };
+        let device = &renderer.device;
+        renderer.render_pass = create_render_pass(device, surface_format.format, samples)?;
+        renderer.descriptor_set_layout = create_descriptor_set_layout(device)?;
+        renderer.pipeline_layout = create_pipeline_layout(device, renderer.descriptor_set_layout)?;
+        renderer.pipelines = create_pipelines(
+            device,
+            renderer.pipeline_layout,
+            renderer.render_pass,
+            samples,
+        )?;
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
+            .queue_family_index(choice.graphics_family);
+        // SAFETY: the device is valid and the family index is one it was created with.
+        renderer.command_pool = unsafe { device.create_command_pool(&pool_info, None) }
+            .map_err(|e| format!("could not create a command pool: {e:?}"))?;
+        renderer.descriptor_pool = create_descriptor_pool(device)?;
+        renderer.create_frames()?;
         renderer.recreate_swapchain()?;
         Ok(renderer)
+    }
+
+    /// Creates the sync objects, command buffer and descriptor set of each frame in flight.
+    fn create_frames(&mut self) -> Result<(), Box<dyn Error>> {
+        let descriptor_sets = allocate_descriptor_sets(
+            &self.device,
+            self.descriptor_pool,
+            self.descriptor_set_layout,
+        )?;
+        let allocation = vk::CommandBufferAllocateInfo::default()
+            .command_pool(self.command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(MAX_FRAMES_IN_FLIGHT as u32);
+        // SAFETY: the pool belongs to this device and the allocation is well formed.
+        let command_buffers = unsafe { self.device.allocate_command_buffers(&allocation) }
+            .map_err(|e| format!("could not allocate command buffers: {e:?}"))?;
+
+        for (command_buffer, descriptor_set) in command_buffers.into_iter().zip(descriptor_sets) {
+            let image_available = self.create_semaphore()?;
+            // The frame is kept before its fence is created, so that a failure frees both.
+            self.frames.push(Frame {
+                image_available,
+                in_flight: vk::Fence::null(),
+                command_buffer,
+                bodies: None,
+                descriptor_set,
+            });
+            // The fence starts signalled, so the first frame does not wait for one that never ran.
+            let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
+            // SAFETY: the fence info is valid and the device is valid.
+            let in_flight = unsafe { self.device.create_fence(&fence_info, None) }
+                .map_err(|e| format!("could not create a fence: {e:?}"))?;
+            if let Some(frame) = self.frames.last_mut() {
+                frame.in_flight = in_flight;
+            }
+        }
+        Ok(())
+    }
+
+    fn create_semaphore(&self) -> Result<vk::Semaphore, Box<dyn Error>> {
+        // SAFETY: a default create info is valid, and the device is valid.
+        unsafe {
+            self.device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+        }
+        .map_err(|e| format!("could not create a semaphore: {e:?}").into())
     }
 
     /// Marks the swapchain for recreation, because the window size or scale has changed.
@@ -295,8 +396,23 @@ impl Renderer {
     /// checked. Nothing is drawn while the window has no area. Otherwise this waits for the frame
     /// in flight to finish, uploads the data, draws it into a swapchain image, and presents it.
     /// The swapchain is rebuilt when it is out of date or suboptimal.
+    ///
+    /// # Errors
+    ///
+    /// An error is final. It can leave a semaphore signalled or a fence that nothing will signal,
+    /// which the next frame would misuse or wait on forever, so every later call fails too.
     pub fn draw(&mut self, params: &Params, data: &[f32]) -> Result<(), Box<dyn Error>> {
-        let size = self.window.inner_size();
+        if self.failed {
+            return Err("an earlier frame could not be drawn".into());
+        }
+        let result = self.draw_frame(params, data);
+        self.failed = result.is_err();
+        result
+    }
+
+    /// Draws one frame, for [`Renderer::draw`].
+    fn draw_frame(&mut self, params: &Params, data: &[f32]) -> Result<(), Box<dyn Error>> {
+        let size = self.context.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
@@ -352,12 +468,13 @@ impl Renderer {
         let image = image_index as usize;
         let render_finished = self.render_finished[image];
 
-        // The fence is reset only now, when the submit below is certain to signal it again.
+        self.record(command_buffer, image, descriptor_set, params, counts)?;
+
+        // The fence is reset only now, because an earlier return above would leave it unsignalled
+        // for the next frame to wait on.
         // SAFETY: the fence belongs to this device and is not in use, because it was waited on.
         unsafe { self.device.reset_fences(&[in_flight]) }
             .map_err(|e| format!("resetting a fence failed: {e:?}"))?;
-
-        self.record(command_buffer, image, descriptor_set, params, counts)?;
 
         let wait_semaphores = [image_available];
         let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
@@ -460,15 +577,33 @@ impl Renderer {
 
     /// Creates a host-visible, coherent storage buffer of exactly `capacity` bytes, kept mapped.
     fn create_body_buffer(&self, capacity: u64) -> Result<BodyBuffer, Box<dyn Error>> {
+        let mut body = BodyBuffer {
+            buffer: vk::Buffer::null(),
+            memory: vk::DeviceMemory::null(),
+            capacity,
+            mapped: ptr::null_mut(),
+        };
+        match self.fill_body_buffer(&mut body) {
+            Ok(()) => Ok(body),
+            Err(error) => {
+                body.destroy(&self.device);
+                Err(error)
+            }
+        }
+    }
+
+    /// Creates the buffer and the mapped memory of `body`, whose handles are null. On an error,
+    /// `body` holds what was created before it.
+    fn fill_body_buffer(&self, body: &mut BodyBuffer) -> Result<(), Box<dyn Error>> {
         let info = vk::BufferCreateInfo::default()
-            .size(capacity)
+            .size(body.capacity)
             .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         // SAFETY: the device is valid and `info` is fully initialised.
-        let buffer = unsafe { self.device.create_buffer(&info, None) }
+        body.buffer = unsafe { self.device.create_buffer(&info, None) }
             .map_err(|e| format!("could not create a storage buffer: {e:?}"))?;
-        // SAFETY: `buffer` was just created on this device.
-        let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+        // SAFETY: the buffer was just created on this device.
+        let requirements = unsafe { self.device.get_buffer_memory_requirements(body.buffer) };
         let memory_type = find_memory_type(
             &self.memory_properties,
             requirements.memory_type_bits,
@@ -479,24 +614,23 @@ impl Renderer {
             .allocation_size(requirements.size)
             .memory_type_index(memory_type);
         // SAFETY: the allocation info names a memory type of this physical device.
-        let memory = unsafe { self.device.allocate_memory(&allocation, None) }
+        body.memory = unsafe { self.device.allocate_memory(&allocation, None) }
             .map_err(|e| format!("could not allocate body memory: {e:?}"))?;
-        // SAFETY: `memory` is at least as large as the buffer's requirements, and both were
+        // SAFETY: the memory is at least as large as the buffer's requirements, and both were
         // created on this device.
-        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }
+        unsafe { self.device.bind_buffer_memory(body.buffer, body.memory, 0) }
             .map_err(|e| format!("could not bind body memory: {e:?}"))?;
         // SAFETY: the whole allocation is host-visible, and it is not mapped yet.
-        let mapped = unsafe {
-            self.device
-                .map_memory(memory, 0, requirements.size, vk::MemoryMapFlags::empty())
+        body.mapped = unsafe {
+            self.device.map_memory(
+                body.memory,
+                0,
+                requirements.size,
+                vk::MemoryMapFlags::empty(),
+            )
         }
         .map_err(|e| format!("could not map body memory: {e:?}"))?;
-        Ok(BodyBuffer {
-            buffer,
-            memory,
-            capacity,
-            mapped,
-        })
+        Ok(())
     }
 
     /// Records the commands that clear the swapchain image and draw the bodies.
@@ -608,14 +742,23 @@ impl Renderer {
 
         // SAFETY: the physical device and surface belong to this instance.
         let caps = unsafe {
-            self.surface_loader
-                .get_physical_device_surface_capabilities(self.physical, self.surface)
+            self.context
+                .surface_loader
+                .get_physical_device_surface_capabilities(self.physical, self.context.surface)
         }
         .map_err(|e| format!("could not query the surface capabilities: {e:?}"))?;
         let extent = self.choose_extent(&caps);
         if extent.width == 0 || extent.height == 0 {
             self.needs_recreate = true;
             return Ok(false);
+        }
+
+        if extent.width > self.max_extent.width || extent.height > self.max_extent.height {
+            return Err(format!(
+                "the window is {}x{} pixels, but this device can draw at most {}x{}",
+                extent.width, extent.height, self.max_extent.width, self.max_extent.height
+            )
+            .into());
         }
 
         self.destroy_swapchain_resources();
@@ -627,7 +770,7 @@ impl Renderer {
         }
         let shared_families = [self.graphics_family, self.present_family];
         let mut info = vk::SwapchainCreateInfoKHR::default()
-            .surface(self.surface)
+            .surface(self.context.surface)
             .min_image_count(image_count)
             .image_format(self.surface_format.format)
             .image_color_space(self.surface_format.color_space)
@@ -658,21 +801,23 @@ impl Renderer {
         let images = unsafe { self.swapchain_loader.get_swapchain_images(swapchain) }
             .map_err(|e| format!("could not get the swapchain images: {e:?}"))?;
 
-        let mut views = Vec::with_capacity(images.len());
+        // Each object goes into the renderer as soon as it exists, so that an error frees it.
         for &image in &images {
-            views.push(create_image_view(
-                &self.device,
-                image,
-                self.surface_format.format,
-            )?);
+            let view = create_image_view(&self.device, image, self.surface_format.format)?;
+            self.views.push(view);
         }
-        self.views = views;
 
         if self.multisampled() {
-            self.color = Some(self.create_color_target()?);
+            let mut color = ColorTarget {
+                image: vk::Image::null(),
+                memory: vk::DeviceMemory::null(),
+                view: vk::ImageView::null(),
+            };
+            let result = self.fill_color_target(&mut color);
+            self.color = Some(color);
+            result?;
         }
 
-        let mut framebuffers = Vec::with_capacity(self.views.len());
         for &view in &self.views {
             let attachments: Vec<vk::ImageView> = match &self.color {
                 Some(color) => vec![color.view, view],
@@ -688,21 +833,13 @@ impl Renderer {
             // formats and sample counts, and the size is the swapchain's.
             let framebuffer = unsafe { self.device.create_framebuffer(&info, None) }
                 .map_err(|e| format!("could not create a framebuffer: {e:?}"))?;
-            framebuffers.push(framebuffer);
+            self.framebuffers.push(framebuffer);
         }
-        self.framebuffers = framebuffers;
 
-        let mut render_finished = Vec::with_capacity(images.len());
         for _ in &images {
-            // SAFETY: a default create info is valid, and the device is valid.
-            let semaphore = unsafe {
-                self.device
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            }
-            .map_err(|e| format!("could not create a semaphore: {e:?}"))?;
-            render_finished.push(semaphore);
+            let semaphore = self.create_semaphore()?;
+            self.render_finished.push(semaphore);
         }
-        self.render_finished = render_finished;
 
         self.needs_recreate = false;
         Ok(true)
@@ -732,8 +869,10 @@ impl Renderer {
         }
     }
 
-    /// Creates the multisampled colour image that is resolved into the swapchain images.
-    fn create_color_target(&self) -> Result<ColorTarget, Box<dyn Error>> {
+    /// Creates the image, memory and view of `color`, whose handles are null: the multisampled
+    /// colour image that is resolved into the swapchain images. On an error, `color` holds what
+    /// was created before it.
+    fn fill_color_target(&self, color: &mut ColorTarget) -> Result<(), Box<dyn Error>> {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(self.surface_format.format)
@@ -750,10 +889,10 @@ impl Renderer {
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
         // SAFETY: the device is valid and `info` is fully initialised.
-        let image = unsafe { self.device.create_image(&info, None) }
+        color.image = unsafe { self.device.create_image(&info, None) }
             .map_err(|e| format!("could not create the colour image: {e:?}"))?;
-        // SAFETY: `image` was just created on this device.
-        let requirements = unsafe { self.device.get_image_memory_requirements(image) };
+        // SAFETY: the image was just created on this device.
+        let requirements = unsafe { self.device.get_image_memory_requirements(color.image) };
         let memory_type = find_memory_type(
             &self.memory_properties,
             requirements.memory_type_bits,
@@ -764,17 +903,13 @@ impl Renderer {
             .allocation_size(requirements.size)
             .memory_type_index(memory_type);
         // SAFETY: the allocation names a memory type of this physical device.
-        let memory = unsafe { self.device.allocate_memory(&allocation, None) }
+        color.memory = unsafe { self.device.allocate_memory(&allocation, None) }
             .map_err(|e| format!("could not allocate colour memory: {e:?}"))?;
         // SAFETY: the memory satisfies the image's requirements and both belong to this device.
-        unsafe { self.device.bind_image_memory(image, memory, 0) }
+        unsafe { self.device.bind_image_memory(color.image, color.memory, 0) }
             .map_err(|e| format!("could not bind colour memory: {e:?}"))?;
-        let view = create_image_view(&self.device, image, self.surface_format.format)?;
-        Ok(ColorTarget {
-            image,
-            memory,
-            view,
-        })
+        color.view = create_image_view(&self.device, color.image, self.surface_format.format)?;
+        Ok(())
     }
 
     /// Chooses the swapchain size. The surface's size is used when it reports one, and otherwise
@@ -783,7 +918,7 @@ impl Renderer {
         if caps.current_extent.width != u32::MAX {
             return caps.current_extent;
         }
-        let PhysicalSize { width, height } = self.window.inner_size();
+        let PhysicalSize { width, height } = self.context.window.inner_size();
         vk::Extent2D {
             width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
             height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
@@ -800,9 +935,9 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         // SAFETY: waiting for the device to go idle means nothing is still in use, so the objects
         // below can be destroyed in dependency order: frames, swapchain resources, pipelines,
-        // pipeline layout, descriptor pool and layout, render pass, command pool, swapchain,
-        // device, surface, debug messenger, instance. The surface is destroyed before the window,
-        // which is the last field dropped.
+        // pipeline layout, descriptor pool and layout, render pass, command pool, swapchain and
+        // device. The context is a field, so it is dropped after this, and it destroys the surface
+        // and the instance.
         unsafe {
             let _ = self.device.device_wait_idle();
         }
@@ -817,7 +952,8 @@ impl Drop for Renderer {
             }
         }
         self.destroy_swapchain_resources();
-        // SAFETY: each handle is destroyed once and only after everything that uses it.
+        // SAFETY: each handle is destroyed once and only after everything that uses it. A handle
+        // is null when `Renderer::new` failed before creating it.
         unsafe {
             self.device.destroy_pipeline(self.pipelines.trails, None);
             self.device.destroy_pipeline(self.pipelines.dots, None);
@@ -833,27 +969,16 @@ impl Drop for Renderer {
             self.swapchain_loader
                 .destroy_swapchain(self.swapchain, None);
             self.device.destroy_device(None);
-            self.surface_loader.destroy_surface(self.surface, None);
-            if let Some(debug) = self.debug.take() {
-                debug
-                    .loader
-                    .destroy_debug_utils_messenger(debug.messenger, None);
-            }
-            self.instance.destroy_instance(None);
         }
-        // The entry owns the loaded Vulkan library, so it must outlive every call above. It is
-        // dropped with the renderer after this point, which unloads the library.
-        let _ = &self.entry;
     }
 }
 
 impl BodyBuffer {
-    /// Unmaps and frees the buffer. The device must not be using it.
+    /// Frees the buffer and its memory. The device must not be using it.
     fn destroy(self, device: &Device) {
-        // SAFETY: the caller guarantees the device is not using the buffer, and the memory was
-        // mapped by `create_vertex_buffer`, so unmapping it is valid once.
+        // SAFETY: the caller guarantees the device is not using the buffer. Freeing the memory
+        // also unmaps it, and either handle may be null.
         unsafe {
-            device.unmap_memory(self.memory);
             device.destroy_buffer(self.buffer, None);
             device.free_memory(self.memory, None);
         }
@@ -900,7 +1025,8 @@ fn create_instance(
         .enabled_layer_names(&layer_names)
         .enabled_extension_names(&extension_names)
         .flags(flags);
-    // SAFETY: every name in `info` was checked against the loader's lists above, and the
+    // SAFETY: the window's extensions are names that `ash_window` gives, which the loader rejects
+    // if it lacks them. The other names were checked against the loader's lists above. The
     // pointers refer to static strings or to `CStr` constants that live for the whole call.
     let instance = unsafe { entry.create_instance(&info, None) }
         .map_err(|e| format!("could not create a Vulkan {API_VERSION_LABEL} instance: {e:?}"))?;
@@ -919,7 +1045,7 @@ fn validation_enabled(
     cfg!(debug_assertions)
         && layers
             .iter()
-            .any(|l| c_name(&l.layer_name) == VALIDATION_LAYER)
+            .any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER))
         && has_extension(extensions, ext::debug_utils::NAME)
 }
 
@@ -950,21 +1076,25 @@ fn create_debug_messenger(
     Ok(Some(DebugMessenger { loader, messenger }))
 }
 
-/// Prints a validation or driver message to stderr.
+/// Prints a validation or driver message to stderr. It must not panic, because a panic cannot
+/// unwind into the Vulkan loader and would abort, so a failed write is ignored.
 ///
 /// # Safety
 ///
-/// The Vulkan loader calls this with a valid callback-data pointer for the duration of the call.
+/// `data` must be null or point to valid callback data for the duration of the call, which the
+/// Vulkan loader ensures.
 unsafe extern "system" fn debug_callback(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
     types: vk::DebugUtilsMessageTypeFlagsEXT,
     data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     _user_data: *mut c_void,
 ) -> vk::Bool32 {
-    // SAFETY: the loader passes a valid pointer to callback data, whose message is a
+    // SAFETY: the caller guarantees that `data` is null or valid, and that its message is null or a
     // NUL-terminated string that outlives this call.
-    let message = unsafe { CStr::from_ptr((*data).p_message) }.to_string_lossy();
-    eprintln!("[vulkan {severity:?} {types:?}] {message}");
+    let message = unsafe { data.as_ref().and_then(|data| data.message_as_c_str()) }
+        .unwrap_or(c"(no message)")
+        .to_string_lossy();
+    let _ = writeln!(io::stderr(), "[vulkan {severity:?} {types:?}] {message}");
     vk::FALSE
 }
 
@@ -1171,12 +1301,15 @@ fn create_render_pass(
         subpass = subpass.resolve_attachments(&resolve_refs);
     }
 
-    // Wait for the previous image's presentation to release it before writing its colour.
+    // Wait for the previous image's presentation to release it before writing its colour. The
+    // source access also makes the frame before this one finish writing the multisampled image,
+    // which the frames in flight share.
     let dependencies = [vk::SubpassDependency::default()
         .src_subpass(vk::SUBPASS_EXTERNAL)
         .dst_subpass(0)
         .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
         .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+        .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
         .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
     let subpasses = [subpass];
     let info = vk::RenderPassCreateInfo::default()
@@ -1273,7 +1406,8 @@ fn create_pipelines(
     let code = ash::util::read_spv(&mut Cursor::new(SHADER_SPV))
         .map_err(|e| format!("the embedded shader is not valid SPIR-V: {e}"))?;
     let info = vk::ShaderModuleCreateInfo::default().code(&code);
-    // SAFETY: `code` is a complete SPIR-V module, as read by `read_spv`.
+    // SAFETY: `code` is the committed module, which rust-gpu compiled for this Vulkan version, and
+    // the device enables the capabilities that it declares.
     let module = unsafe { device.create_shader_module(&info, None) }
         .map_err(|e| format!("could not create the shader module: {e:?}"))?;
     let result = build_pipelines(device, module, layout, render_pass, samples);
@@ -1411,42 +1545,6 @@ fn shader_stage<'a>(
         .name(name)
 }
 
-/// Creates the per-frame sync objects and command buffers.
-fn create_frames(
-    device: &Device,
-    pool: vk::CommandPool,
-    descriptor_sets: &[vk::DescriptorSet],
-) -> Result<Vec<Frame>, Box<dyn Error>> {
-    let allocation = vk::CommandBufferAllocateInfo::default()
-        .command_pool(pool)
-        .level(vk::CommandBufferLevel::PRIMARY)
-        .command_buffer_count(MAX_FRAMES_IN_FLIGHT as u32);
-    // SAFETY: the pool belongs to this device and the allocation is well formed.
-    let command_buffers = unsafe { device.allocate_command_buffers(&allocation) }
-        .map_err(|e| format!("could not allocate command buffers: {e:?}"))?;
-
-    let mut frames = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-    for (command_buffer, &descriptor_set) in command_buffers.into_iter().zip(descriptor_sets) {
-        // SAFETY: default create infos are valid, and the device is valid.
-        let image_available =
-            unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
-                .map_err(|e| format!("could not create a semaphore: {e:?}"))?;
-        // The fence starts signalled, so the first frame does not wait for a frame that never ran.
-        let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
-        // SAFETY: the fence info is valid and the device is valid.
-        let in_flight = unsafe { device.create_fence(&fence_info, None) }
-            .map_err(|e| format!("could not create a fence: {e:?}"))?;
-        frames.push(Frame {
-            image_available,
-            in_flight,
-            command_buffer,
-            bodies: None,
-            descriptor_set,
-        });
-    }
-    Ok(frames)
-}
-
 /// Creates a 2D colour image view of `image` with the given format.
 fn create_image_view(
     device: &Device,
@@ -1507,6 +1605,21 @@ fn choose_samples(counts: vk::SampleCountFlags) -> vk::SampleCountFlags {
         .into_iter()
         .find(|&count| counts.contains(count))
         .unwrap_or(vk::SampleCountFlags::TYPE_1)
+}
+
+/// The largest image that the device can create, use as a framebuffer and cover with a viewport.
+fn max_extent(limits: &vk::PhysicalDeviceLimits) -> vk::Extent2D {
+    let [viewport_width, viewport_height] = limits.max_viewport_dimensions;
+    vk::Extent2D {
+        width: limits
+            .max_image_dimension2_d
+            .min(limits.max_framebuffer_width)
+            .min(viewport_width),
+        height: limits
+            .max_image_dimension2_d
+            .min(limits.max_framebuffer_height)
+            .min(viewport_height),
+    }
 }
 
 /// Ranks device types for selection: discrete, then integrated, then anything else.
@@ -1575,16 +1688,11 @@ fn draw_counts(body_count: u32, sample_count: u32) -> Result<DrawCounts, String>
     })
 }
 
-/// Whether `name` is in a list of Vulkan extension or layer properties.
+/// Whether `name` is in a list of Vulkan extension properties.
 fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
-    extensions.iter().any(|e| c_name(&e.extension_name) == name)
-}
-
-/// Reads the NUL-terminated name in a fixed-size Vulkan string array.
-fn c_name(bytes: &[c_char]) -> &CStr {
-    // SAFETY: the Vulkan specification defines these names as NUL-terminated strings that fit
-    // within the array, so the pointer is to a valid C string.
-    unsafe { CStr::from_ptr(bytes.as_ptr()) }
+    extensions
+        .iter()
+        .any(|e| e.extension_name_as_c_str() == Ok(name))
 }
 
 #[cfg(test)]
@@ -1619,6 +1727,24 @@ mod tests {
         assert!(
             device_rank(vk::PhysicalDeviceType::INTEGRATED_GPU)
                 > device_rank(vk::PhysicalDeviceType::CPU)
+        );
+    }
+
+    #[test]
+    fn max_extent_is_the_smallest_limit_on_each_axis() {
+        let limits = vk::PhysicalDeviceLimits {
+            max_image_dimension2_d: 300,
+            max_framebuffer_width: 200,
+            max_framebuffer_height: 400,
+            max_viewport_dimensions: [250, 100],
+            ..Default::default()
+        };
+        assert_eq!(
+            max_extent(&limits),
+            vk::Extent2D {
+                width: 200,
+                height: 100
+            }
         );
     }
 
