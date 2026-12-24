@@ -18,7 +18,7 @@ Simulates the bodies in a TOML scene file (three by default) under mutual gravit
 - `grid.toml`: another scene, an 11x11 grid of 121 bodies with random masses and offsets.
 - `precession.toml`: another scene, two bodies on orbits under general relativity, which shows the precession of the orbit's long axis. View it in the viewer.
 - `viewer/`: the `gravity-viewer` workspace member, a window that draws the bodies with Vulkan. See `viewer/CLAUDE.md`.
-- `.github/workflows/ci.yml`: runs the formatting check, clippy and the unit tests on every pull request.
+- `.github/workflows/ci.yml`: runs the formatting check, clippy, the unit tests and `cargo audit` on every pull request.
 - `.vscode/`: build, test and debug configuration. See `.vscode/CLAUDE.md`.
 
 ## Key facts

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
         id: rust
@@ -29,3 +29,21 @@ jobs:
       - name: Run unit tests
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         run: cargo test --locked --workspace
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      # Fails on known vulnerabilities. Warnings, such as unmaintained crates, are only printed.
+      - name: Audit dependencies
+        run: cargo audit
