@@ -479,7 +479,7 @@ mod tests {
             scene.physics,
             PhysicsSettings {
                 gravity: Gravity::Newtonian,
-                softening_length: 0.0,
+                softening_length: 0.001,
             }
         );
         assert_eq!(
