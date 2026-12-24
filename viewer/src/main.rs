@@ -11,7 +11,6 @@
 
 mod renderer;
 mod scene;
-mod spirv;
 mod trails;
 mod viewport;
 

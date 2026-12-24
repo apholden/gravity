@@ -1,10 +1,14 @@
-//! Patches a SPIR-V module so that its tessellation level built-ins are `Patch` decorated.
+//! Finishes the compiled shader: reads the module that `cargo gpu build` writes, adds the `Patch`
+//! decorations that it lacks, and writes the result, which is committed as `viewer/src/shader.spv`.
 //!
-//! The tessellation control shaders write `TessLevelOuter` and `TessLevelInner`, which Vulkan
-//! requires to be decorated `Patch`. rust-gpu 0.11 cannot emit that decoration, so the renderer
-//! adds it to the words of the module before it creates the shader module.
+//! The tessellation control shaders write `TessLevelOuter` and `TessLevelInner`, which must be
+//! decorated `Patch`. rust-gpu 0.11 cannot emit that decoration.
 
 use std::collections::HashSet;
+use std::error::Error;
+
+/// The first word of every SPIR-V module.
+const MAGIC: u32 = 0x0723_0203;
 
 /// The words in a SPIR-V header, before the first instruction.
 const HEADER_WORDS: usize = 5;
@@ -74,7 +78,7 @@ fn patch_id(words: &[u32]) -> Option<u32> {
 /// The module is otherwise unchanged. A word count of zero, or one that runs past the end of the
 /// code, stops the walk, and the words from there on are copied unchanged. Applying the function
 /// again adds nothing.
-pub fn decorate_patch_levels(code: &[u32]) -> Vec<u32> {
+fn decorate_patch_levels(code: &[u32]) -> Vec<u32> {
     let mut patched: HashSet<u32> = HashSet::new();
     for_each_instruction(code, |words| {
         if let Some(id) = patch_id(words) {
@@ -95,12 +99,38 @@ pub fn decorate_patch_levels(code: &[u32]) -> Vec<u32> {
     out
 }
 
+/// Reads the words of a little-endian SPIR-V module, which is what rust-gpu writes.
+fn from_bytes(bytes: &[u8]) -> Result<Vec<u32>, String> {
+    let (words, rest) = bytes.as_chunks::<4>();
+    let code: Vec<u32> = words.iter().map(|&word| u32::from_le_bytes(word)).collect();
+    if !rest.is_empty() || code.first() != Some(&MAGIC) {
+        return Err("not a little-endian SPIR-V module".to_string());
+    }
+    Ok(code)
+}
+
+fn to_bytes(code: &[u32]) -> Vec<u8> {
+    code.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, output] = args.as_slice() else {
+        return Err("usage: finish_shader <compiled.spv> <finished.spv>".into());
+    };
+    let bytes = std::fs::read(input).map_err(|e| format!("could not read {input}: {e}"))?;
+    let code = from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?;
+    std::fs::write(output, to_bytes(&decorate_patch_levels(&code)))
+        .map_err(|e| format!("could not write {output}: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The embedded shader module, as the renderer reads it.
-    const SHADER_SPV: &[u8] = include_bytes!("shader.spv");
+    /// The shader module that the viewer embeds.
+    const COMMITTED: &[u8] = include_bytes!("../../src/shader.spv");
 
     /// A module with a valid header and the given instruction words.
     fn module(instructions: &[u32]) -> Vec<u32> {
@@ -225,27 +255,31 @@ mod tests {
     }
 
     #[test]
-    fn the_embedded_shader_has_patch_on_its_tess_levels() {
-        let code = ash::util::read_spv(&mut std::io::Cursor::new(SHADER_SPV))
-            .expect("the embedded shader is valid SPIR-V");
+    fn words_survive_a_round_trip_through_bytes() {
+        let code = module(&patch(14));
 
-        let mut levels = Vec::new();
+        assert_eq!(from_bytes(&to_bytes(&code)), Ok(code));
+    }
+
+    #[test]
+    fn bytes_that_are_not_little_endian_spirv_are_errors() {
+        assert!(from_bytes(&[]).is_err());
+        assert!(from_bytes(&[0x03, 0x02, 0x23]).is_err());
+        assert!(from_bytes(&[0x07, 0x23, 0x02, 0x03]).is_err());
+    }
+
+    #[test]
+    fn the_committed_shader_is_finished() {
+        let code = from_bytes(COMMITTED).expect("the committed shader is SPIR-V");
+
+        let mut levels = 0;
         for_each_instruction(&code, |words| {
-            if let Some(id) = tess_level_id(words) {
-                levels.push(id);
-            }
+            levels += usize::from(tess_level_id(words).is_some());
         });
-        assert!(!levels.is_empty(), "the shader writes tessellation levels");
-
-        let decorated = decorate_patch_levels(&code);
-        let mut patched = Vec::new();
-        for_each_instruction(&decorated, |words| {
-            if let Some(id) = patch_id(words) {
-                patched.push(id);
-            }
-        });
-        for id in levels {
-            assert!(patched.contains(&id), "id {id} has no Patch decoration");
-        }
+        assert!(levels > 0, "the shader writes tessellation levels");
+        assert!(
+            decorate_patch_levels(&code) == code,
+            "viewer/src/shader.spv has no Patch decorations: run the finish_shader example"
+        );
     }
 }

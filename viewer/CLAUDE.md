@@ -12,12 +12,13 @@
 # Once: install the shader compiler. It pins its own nightly Rust toolchain.
 cargo install cargo-gpu --version 0.11.0 --locked
 
-# From the repository root: rebuild the shader and copy it into the crate.
+# From the repository root: rebuild the shader, then finish it and write it into the crate.
 cargo gpu build \
   --shader-crate viewer/shader \
   --target spirv-unknown-vulkan1.2 \
   --output-dir target/shader
-cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
+cargo run -p gravity-viewer-shader --example finish_shader -- \
+  target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 ```
 
 ## Layout
@@ -25,11 +26,10 @@ cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 - `src/main.rs`: the winit 0.30 event loop, the `--dpi` option and the scene file argument. The time scale and the window and drawing settings come from the `[viewer]` section of the scene file, and the law of gravity and the softening length from `[physics]`.
 - `src/renderer.rs`: the raw `ash` renderer. It is the only module that uses `unsafe`.
 - `src/scene.rs`: what the GPU is sent each frame: `params`, the push constants, and `body_data`, the storage buffer of the bodies and their previous positions in model coordinates. It also converts the scene file's colours to linear RGB.
-- `src/spirv.rs`: `decorate_patch_levels`, which adds the `Patch` decorations that rust-gpu cannot emit.
 - `src/trails.rs`: `Trails`, the recent positions of all bodies in metres, which `scene::body_data` sends for the trails.
 - `src/viewport.rs`: `Viewport`, the region that the window shows: its centre in metres, its scale in pixels per metre and the window size. The vertex shaders apply it.
 - `src/shader.spv`: the compiled shader, committed to the repository.
-- `shader/`: the `gravity-viewer-shader` crate, written in rust-gpu with `spirv-std`. It has the vertex, tessellation and fragment shaders. The viewer also depends on it, for `Params` and the buffer layout.
+- `shader/`: the `gravity-viewer-shader` crate, written in rust-gpu with `spirv-std`. It has the vertex, tessellation and fragment shaders. The viewer also depends on it, for `Params` and the buffer layout. Its `finish_shader` example is the last step of building `src/shader.spv`.
 
 ## Invariants
 
@@ -41,7 +41,7 @@ cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 - `Params` has no padding and must stay within 128 bytes, the push constant size that Vulkan guarantees. A test checks its field offsets.
 - There is one pipeline each for trails, dots and arrows, all drawing patches with no vertex input: a segment is a patch of two points that becomes a quad, a dot is a patch of one point that becomes a fan of 48 triangles, and an arrow is two patches of one point, its shaft and its head. A tessellation level of zero drops a patch with nothing to draw, such as the arrow of a body at rest.
 - The device must support `tessellationShader`, which the renderer checks and enables.
-- rust-gpu 0.11 cannot emit the `Patch` decoration, which the tessellation level built-ins need, so the renderer adds it when it loads `shader.spv`. The `Tessellation` capability is set in `shader/Cargo.toml`.
+- rust-gpu 0.11 cannot emit the `Patch` decoration, which the tessellation level built-ins need, so the `finish_shader` example adds it to the compiled module. Never copy cargo-gpu's output straight to `src/shader.spv`: a test fails if the decorations are missing. The `Tessellation` capability is set in `shader/Cargo.toml`.
 - Without a `viewport` setting, `Viewport::fit` uses only the initial bodies and the window size. With one, `Viewport::show` uses only that region and the window size. Neither follows the moving bodies, and the viewport is refitted only on resize.
 - The renderer draws trails, then dots, then arrows, so the dots and arrows cover the trails and no dot hides an arrow.
 - The renderer has no blending, so a trail fades by its colour, not by transparency: each end of a trail segment is blended in linear RGB from the body's colour at age zero towards `background` at `trail_seconds` and older. `trail_vertex` in the shader crate orders the segments oldest first, and within a time, body by body, so that newer, brighter segments cover older, fainter ones.

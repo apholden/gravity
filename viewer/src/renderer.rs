@@ -13,10 +13,6 @@
 //! and the device must support it, which device selection checks. It is then enabled on the device
 //! through `vulkanMemoryModel`. The tessellation stages also need the `tessellationShader` feature,
 //! which is checked and enabled in the same way.
-//!
-//! The tessellation level built-ins need the `Patch` decoration, which rust-gpu cannot emit, so
-//! the words of `shader.spv` are patched by [`decorate_patch_levels`] before the shader module is
-//! created.
 
 use std::error::Error;
 use std::ffi::{c_char, c_void, CStr};
@@ -32,8 +28,6 @@ use gravity_viewer_shader::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-
-use crate::spirv::decorate_patch_levels;
 
 /// The Vulkan API version requested for the instance and required of the device.
 ///
@@ -1269,8 +1263,7 @@ fn allocate_descriptor_sets(
 
 /// Creates the three graphics pipelines, which draw patches with no vertex input: the trails with
 /// [`TRAIL_PATCH_POINTS`] control points per patch, and the dots and arrows with
-/// [`BODY_PATCH_POINTS`]. They all come from one shader module, which is patched first so that its
-/// tessellation levels are decorated `Patch`.
+/// [`BODY_PATCH_POINTS`]. They all come from one shader module.
 fn create_pipelines(
     device: &Device,
     layout: vk::PipelineLayout,
@@ -1279,10 +1272,8 @@ fn create_pipelines(
 ) -> Result<Pipelines, Box<dyn Error>> {
     let code = ash::util::read_spv(&mut Cursor::new(SHADER_SPV))
         .map_err(|e| format!("the embedded shader is not valid SPIR-V: {e}"))?;
-    let code = decorate_patch_levels(&code);
     let info = vk::ShaderModuleCreateInfo::default().code(&code);
-    // SAFETY: `code` is a complete SPIR-V module, as read by `read_spv`, and patching it adds
-    // only decorations.
+    // SAFETY: `code` is a complete SPIR-V module, as read by `read_spv`.
     let module = unsafe { device.create_shader_module(&info, None) }
         .map_err(|e| format!("could not create the shader module: {e:?}"))?;
     let result = build_pipelines(device, module, layout, render_pass, samples);

@@ -197,7 +197,6 @@ The `gravity-viewer` package in `viewer/`:
 - `main.rs`: the window and event loop, the `[viewer]` settings and the command-line options.
 - `renderer.rs`: the Vulkan renderer, which sends the bodies to the GPU and draws them each frame.
 - `scene.rs`: the data that the GPU is sent each frame, in model coordinates.
-- `spirv.rs`: a fix to the compiled shader that rust-gpu cannot make itself.
 - `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
 - `viewport.rs`: the region that the window shows, and its scale.
 - `shader/`: the shader crate, written with rust-gpu. Its vertex shaders convert metres to pixels,
@@ -209,10 +208,11 @@ The `gravity-viewer` package in `viewer/`:
 # Once: install the shader compiler. It pins its own nightly Rust toolchain.
 cargo install cargo-gpu --version 0.11.0 --locked
 
-# From the repository root: rebuild the shader and copy it into the crate.
+# From the repository root: rebuild the shader, then finish it and write it into the crate.
 cargo gpu build \
   --shader-crate viewer/shader \
   --target spirv-unknown-vulkan1.2 \
   --output-dir target/shader
-cp target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
+cargo run -p gravity-viewer-shader --example finish_shader -- \
+  target/shader/gravity_viewer_shader.spv viewer/src/shader.spv
 ```
