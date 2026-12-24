@@ -44,7 +44,8 @@ color = "#E69F00"
 ```
 
 - `mass`: kilograms, above zero.
-- `position`: `[x, y]` in metres. No two bodies may share a position.
+- `position`: `[x, y]` in metres. No two bodies may share a position, and each number
+  must fit in a 32-bit float (about 3.4e38).
 - `velocity`: optional, `[v_x, v_y]` in metres per second. Zero when omitted.
 - `color`: `"#RRGGBB"` in sRGB. Only the viewer uses it.
 
@@ -105,7 +106,7 @@ the angle somewhat.
 | ---------------------- | ---------------------------------------------------------------------------------------- | ------------------ |
 | `time_scale`           | Simulated seconds per real second.                                                       | `1_500.0`          |
 | `max_frame_seconds`    | Longest real gap between frames that is simulated, in seconds. A longer gap is a pause.  | `1.0`              |
-| `window_size`          | Initial width and height, in logical pixels.                                             | `[1280.0, 720.0]`  |
+| `window_size`          | Initial width and height, in logical pixels, each from 1 to 16384.                       | `[1280.0, 720.0]`  |
 | `background`           | Colour the window is cleared to, as `"#RRGGBB"` in sRGB.                                 | `"#191921"`        |
 | `dot_diameter_mm`      | Diameter of a body's dot, in millimetres.                                                | `4.0`              |
 | `arrow_seconds`        | Simulated seconds that a velocity arrow spans in length.                                 | `20_000.0`         |
@@ -139,7 +140,7 @@ Options:
 - `--dpi <number>`: the display's physical pixels per inch. Without it, the viewer assumes
   96 dpi times the window's scale factor, because winit cannot report the true density, so the
   dots may not be exactly `dot_diameter_mm`. Pass the panel's true density to make them exact.
-  The value must be finite and greater than zero.
+  The value must be from 1 to 100000.
 - `--help`: print the options.
 
 What it shows:
@@ -188,6 +189,7 @@ The `gravity` library and binary:
 - `physics`: the physical constants and the accelerations under each law of gravity.
 - `integrator`: the 4th-order Runge-Kutta step that advances all entities.
 - `simulation`: the `Simulation` that steps all entities through the integrator.
+- `message`: prints errors, with control characters escaped.
 - `scene_file`: the reader for TOML scene files: the `[cli]` and `[viewer]` settings and the bodies.
 - `format`: number and entity formatting, six significant digits.
 - `main.rs`: the binary, which prints the state of a scene's bodies with the `[cli]` settings.

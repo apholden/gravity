@@ -26,7 +26,9 @@
 //! color = "#E69F00"         # sRGB
 //! ```
 
-use std::fs;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -39,6 +41,20 @@ use crate::physics::Gravity;
 
 /// The scene file that the binaries read when none is given, relative to the working directory.
 pub const DEFAULT_PATH: &str = "scene.toml";
+
+/// The largest scene file that is read, in bytes. A longer file is an error, so that a huge file
+/// cannot exhaust the memory.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The largest number that the viewer sends to the GPU as an `f32`: a position or a viewport
+/// corner must not be larger in magnitude than this.
+const F32_MAX: f64 = f32::MAX as f64;
+
+/// The smallest width or height of the window, in logical pixels.
+const MIN_WINDOW_SIZE: f64 = 1.0;
+
+/// The largest width or height of the window, in logical pixels.
+const MAX_WINDOW_SIZE: f64 = 16384.0;
 
 /// A whole scene file: the settings, and the initial bodies.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +108,7 @@ pub struct ViewerSettings {
     /// pause. Above zero.
     #[serde(deserialize_with = "positive")]
     pub max_frame_seconds: f64,
-    /// The window's initial width and height, in logical pixels. Both above zero.
+    /// The window's initial width and height, in logical pixels. Both from 1.0 to 16384.0.
     #[serde(deserialize_with = "window_size")]
     pub window_size: [f64; 2],
     /// The colour the window is cleared to before the bodies are drawn, as sRGB red, green and
@@ -132,10 +148,12 @@ pub struct ViewerSettings {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewportBounds {
-    /// The x and y of the lower left corner, in metres.
+    /// The x and y of the lower left corner, in metres. Each is finite and at most `f32::MAX` in
+    /// magnitude, because the viewer sends it to the GPU as an `f32`.
     #[serde(deserialize_with = "viewport_min")]
     pub min: [f64; 2],
-    /// The x and y of the upper right corner, in metres. Above `min` on both axes.
+    /// The x and y of the upper right corner, in metres. Above `min` on both axes. Each is finite
+    /// and at most `f32::MAX` in magnitude, like `min`.
     #[serde(deserialize_with = "viewport_max")]
     pub max: [f64; 2],
 }
@@ -153,12 +171,31 @@ pub struct Body {
 /// Reads the scene in the file at `path`.
 ///
 /// Returns a message that names the file, and the line where the problem is in the text, when the
-/// file cannot be read or is not a valid scene.
+/// file cannot be read, is larger than [`MAX_FILE_BYTES`] or is not valid UTF-8, or when it is not
+/// a valid scene.
 pub fn load(path: impl AsRef<Path>) -> Result<Scene, String> {
     let path = path.as_ref();
-    let text = fs::read_to_string(path)
+    let file = File::open(path)
         .map_err(|error| format!("could not read scene file '{}': {error}", path.display()))?;
+    let text = read_text(file, MAX_FILE_BYTES)
+        .map_err(|reason| format!("could not read scene file '{}': {reason}", path.display()))?;
     parse(&text).map_err(|message| format!("scene file '{}': {message}", path.display()))
+}
+
+/// Reads all of `reader` as UTF-8 text, of at most `limit` bytes.
+///
+/// The bytes are read first, and only then converted, so that a file cut at the limit is never
+/// judged on a split character. Returns the reason why the text cannot be read otherwise.
+fn read_text(reader: impl Read, limit: u64) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("it is larger than {} MiB", limit / (1024 * 1024)));
+    }
+    String::from_utf8(bytes).map_err(|_| "it is not valid UTF-8 text".to_string())
 }
 
 /// Parses the text of a scene file.
@@ -173,6 +210,9 @@ pub fn parse(text: &str) -> Result<Scene, String> {
     }
 
     let mut bodies: Vec<Body> = Vec::with_capacity(file.body.len());
+    // The positions seen so far, as bit patterns. Adding 0.0 turns -0.0 into 0.0, so that the two
+    // zeros, which are equal, have the same bits.
+    let mut positions = HashSet::with_capacity(file.body.len());
     for table in file.body {
         let start = table.span().start;
         let BodyTable {
@@ -181,7 +221,7 @@ pub fn parse(text: &str) -> Result<Scene, String> {
             velocity: [v_x, v_y],
             color,
         } = table.into_inner();
-        if bodies.iter().any(|b| b.entity.x == x && b.entity.y == y) {
+        if !positions.insert(((x + 0.0).to_bits(), (y + 0.0).to_bits())) {
             let line = text[..start].matches('\n').count() + 1;
             return Err(format!(
                 "line {line}: another body is already at position [{x}, {y}]"
@@ -252,11 +292,12 @@ fn zero_or_positive<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D
     }
 }
 
-/// Reads a position, which must be two finite numbers: TOML also has `inf` and `nan`.
+/// Reads a position, which must be two finite numbers, each at most `f32::MAX` in magnitude: TOML
+/// also has `inf` and `nan`, and the viewer sends positions to the GPU as `f32`.
 fn position<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
-    two_finite_numbers(
+    two_gpu_numbers(
         deserializer,
-        "position must be two finite numbers, such as [0.5, 1.0]",
+        "position must be two finite numbers, each at most f32::MAX in magnitude, such as [0.5, 1.0]",
     )
 }
 
@@ -282,24 +323,38 @@ fn two_finite_numbers<'de, D: Deserializer<'de>>(
     }
 }
 
-/// Reads the lower left corner of the viewport, which must be two finite numbers.
+/// Reads exactly two numbers that are finite and at most `f32::MAX` in magnitude, or fails with
+/// `message`. Infinity and NaN fail the second test, because neither is at most `F32_MAX`.
+fn two_gpu_numbers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    message: &str,
+) -> Result<[f64; 2], D::Error> {
+    let numbers = Vec::<f64>::deserialize(deserializer)?;
+    match numbers[..] {
+        [x, y] if x.abs() <= F32_MAX && y.abs() <= F32_MAX => Ok([x, y]),
+        _ => Err(D::Error::custom(message)),
+    }
+}
+
+/// Reads the lower left corner of the viewport, which must be two numbers that the GPU can take.
 fn viewport_min<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
-    two_finite_numbers(
+    two_gpu_numbers(
         deserializer,
-        "min must be two finite numbers, such as [0.5, 1.0]",
+        "min must be two finite numbers, each at most f32::MAX in magnitude, such as [0.5, 1.0]",
     )
 }
 
-/// Reads the upper right corner of the viewport, which must be two finite numbers.
+/// Reads the upper right corner of the viewport, which must be two numbers that the GPU can take.
 fn viewport_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
-    two_finite_numbers(
+    two_gpu_numbers(
         deserializer,
-        "max must be two finite numbers, such as [0.5, 1.0]",
+        "max must be two finite numbers, each at most f32::MAX in magnitude, such as [0.5, 1.0]",
     )
 }
 
 /// Reads the optional `viewport`. Its corners are read by [`viewport_min`] and [`viewport_max`];
-/// here `max` must be above `min` on both axes, and the span of each axis must be finite.
+/// here `max` must be above `min` on both axes. The corners are at most `f32::MAX` in magnitude,
+/// so the span of each axis is finite.
 fn viewport<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ViewportBounds>, D::Error> {
@@ -310,29 +365,25 @@ fn viewport<'de, D: Deserializer<'de>>(
                 "viewport max must be greater than min on both axes",
             ));
         }
-        if !((max[0] - min[0]).is_finite() && (max[1] - min[1]).is_finite()) {
-            return Err(D::Error::custom(
-                "viewport max - min must be finite on both axes",
-            ));
-        }
     }
     Ok(bounds)
 }
 
-/// Reads a window size, which must be exactly two finite numbers above zero: width, then
-/// height.
+/// Reads a window size, which must be exactly two numbers from 1.0 to 16384.0: width, then
+/// height. Infinity and NaN are outside that range too.
 ///
 /// It reads a `Vec` first, for the same reason as [`position`].
 fn window_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 2], D::Error> {
     let numbers = Vec::<f64>::deserialize(deserializer)?;
     match numbers[..] {
         [width, height]
-            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
+            if (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&width)
+                && (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&height) =>
         {
             Ok([width, height])
         }
         _ => Err(D::Error::custom(
-            "window_size must be two finite numbers above zero, such as [1280.0, 720.0]",
+            "window_size must be two numbers from 1.0 to 16384.0, such as [1280.0, 720.0]",
         )),
     }
 }
@@ -593,12 +644,12 @@ mod tests {
             let min = format!("viewport = {{ min = {value}, max = [5.0, 5.0] }}\n");
             assert_error(
                 &scene_with_viewport(&min),
-                "min must be two finite numbers, such as [0.5, 1.0]",
+                "min must be two finite numbers, each at most f32::MAX in magnitude, such as [0.5, 1.0]",
             );
             let max = format!("viewport = {{ min = [-5.0, -5.0], max = {value} }}\n");
             assert_error(
                 &scene_with_viewport(&max),
-                "max must be two finite numbers, such as [0.5, 1.0]",
+                "max must be two finite numbers, each at most f32::MAX in magnitude, such as [0.5, 1.0]",
             );
         }
     }
@@ -619,11 +670,61 @@ mod tests {
     }
 
     #[test]
-    fn viewport_span_must_be_finite() {
+    fn viewport_corners_must_fit_in_an_f32() {
+        // Each corner is at most f32::MAX, so the span of each axis is finite as well.
         assert_error(
             &scene_with_viewport("viewport = { min = [-1e308, -1.0], max = [1e308, 1.0] }\n"),
-            "viewport max - min must be finite on both axes",
+            "each at most f32::MAX in magnitude",
         );
+        assert_error(
+            &scene_with_viewport("viewport = { min = [-1.0, -1.0], max = [1.0, 3.5e38] }\n"),
+            "each at most f32::MAX in magnitude",
+        );
+        let largest = format!("{:e}", f32::MAX as f64);
+        let text = scene_with_viewport(&format!(
+            "viewport = {{ min = [-{largest}, -{largest}], max = [{largest}, {largest}] }}\n"
+        ));
+        let viewer = parse(&text).expect("valid").viewer;
+        let bounds = viewer.viewport.expect("a viewport");
+        assert_eq!(bounds.min, [-(f32::MAX as f64), -(f32::MAX as f64)]);
+        assert_eq!(bounds.max, [f32::MAX as f64, f32::MAX as f64]);
+    }
+
+    #[test]
+    fn positions_must_fit_in_an_f32() {
+        let largest = format!("{:e}", f32::MAX as f64);
+        let body = format!(
+            "[[body]]\nmass = 1\nposition = [{largest}, -{largest}]\ncolor = \"#000000\"\n"
+        );
+        let bodies = parse(&scene_with(&body)).expect("valid").bodies;
+        assert_eq!(bodies[0].entity.x, f32::MAX as f64);
+
+        for value in ["[3.5e38, 0.0]", "[0.0, -1e39]", "[inf, 0.0]", "[nan, 0.0]"] {
+            let text = scene_with(&body_with(&format!("position = {value}")));
+            assert_error(&text, "each at most f32::MAX in magnitude");
+        }
+    }
+
+    #[test]
+    fn read_text_refuses_files_over_the_limit() {
+        assert_eq!(read_text(&b"abc"[..], 3), Ok("abc".to_string()));
+        let message = read_text(&b"abcd"[..], 3).expect_err("over the limit");
+        assert!(message.contains("it is larger than 0 MiB"), "{message}");
+    }
+
+    #[test]
+    fn read_text_counts_bytes_not_characters() {
+        // "é" is two bytes: a limit that cuts it must still be reported as too large, not as
+        // invalid UTF-8.
+        let message = read_text("aé".as_bytes(), 2).expect_err("over the limit");
+        assert!(message.contains("larger"), "{message}");
+        assert_eq!(read_text("aé".as_bytes(), 3), Ok("aé".to_string()));
+    }
+
+    #[test]
+    fn read_text_rejects_invalid_utf8() {
+        let message = read_text(&[0xFF, 0xFE][..], 10).expect_err("not UTF-8");
+        assert!(message.contains("not valid UTF-8"), "{message}");
     }
 
     #[test]
@@ -815,14 +916,17 @@ mod tests {
     }
 
     #[test]
-    fn window_size_needs_exactly_two_positive_finite_numbers() {
+    fn window_size_needs_exactly_two_numbers_from_1_to_16384() {
         let body = body_with("mass = 1");
         for value in [
             "[]",
             "[1280.0]",
             "[1280.0, 720.0, 1.0]",
             "[0, 720.0]",
+            "[0.5, 720.0]",
             "[-1.0, 720.0]",
+            "[1280.0, 16384.5]",
+            "[1280.0, 20000.0]",
             "[inf, 720.0]",
             "[1280.0, nan]",
         ] {
@@ -833,7 +937,18 @@ mod tests {
             );
             assert_error(
                 &format!("{body}{PHYSICS}{CLI}{viewer}"),
-                "two finite numbers above zero",
+                "two numbers from 1.0 to 16384.0",
+            );
+        }
+        for value in ["[1.0, 1.0]", "[16384.0, 16384.0]"] {
+            let viewer = edit_key(
+                VIEWER,
+                "window_size",
+                Some(&format!("window_size = {value}")),
+            );
+            assert!(
+                parse(&format!("{body}{PHYSICS}{CLI}{viewer}")).is_ok(),
+                "{value}"
             );
         }
         let viewer = edit_key(VIEWER, "window_size", Some("window_size = 1280"));

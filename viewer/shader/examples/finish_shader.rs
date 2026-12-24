@@ -6,6 +6,8 @@
 
 use std::collections::HashSet;
 use std::error::Error;
+use std::ffi::OsString;
+use std::path::Path;
 
 /// The first word of every SPIR-V module.
 const MAGIC: u32 = 0x0723_0203;
@@ -124,15 +126,18 @@ fn to_bytes(code: &[u32]) -> Vec<u8> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // File names need not be UTF-8, so they are kept as they are and shown with `display`.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let [input, output] = args.as_slice() else {
         return Err("usage: finish_shader <compiled.spv> <finished.spv>".into());
     };
-    let bytes = std::fs::read(input).map_err(|e| format!("could not read {input}: {e}"))?;
-    let code = from_bytes(&bytes).map_err(|e| format!("{input}: {e}"))?;
-    let finished = decorate_patch_levels(&code).map_err(|e| format!("{input}: {e}"))?;
+    let (input, output) = (Path::new(input), Path::new(output));
+    let bytes =
+        std::fs::read(input).map_err(|e| format!("could not read {}: {e}", input.display()))?;
+    let code = from_bytes(&bytes).map_err(|e| format!("{}: {e}", input.display()))?;
+    let finished = decorate_patch_levels(&code).map_err(|e| format!("{}: {e}", input.display()))?;
     std::fs::write(output, to_bytes(&finished))
-        .map_err(|e| format!("could not write {output}: {e}"))?;
+        .map_err(|e| format!("could not write {}: {e}", output.display()))?;
     Ok(())
 }
 

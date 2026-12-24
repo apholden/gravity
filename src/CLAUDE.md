@@ -5,8 +5,9 @@ Dependency direction: `entity` <- `physics` <- `integrator` <- `simulation`; `fo
 - `entity.rs`: `Entity` (fixed mass, public position and velocity).
 - `physics.rs`: `G`, `C` and `Gravity`, the law that the scene file selects. `Gravity::accelerations` calls one of two functions. `relativistic_accelerations` adds the first post-Newtonian (Einstein-Infeld-Hoffmann) correction, which also depends on the velocities. `accelerations` returns the pairwise Newtonian acceleration of each body from the masses, the given positions and the softening length.
 - `integrator.rs`: `rk4_step`, which advances all entities by one 4th-order Runge-Kutta step using `Gravity::accelerations` at each stage's positions and velocities.
-- `simulation.rs`: `Simulation::step`, which calls `rk4_step`.
+- `simulation.rs`: `Simulation::step`, which calls `rk4_step`, and `Simulation::is_finite`, which `main.rs` checks after each step so that it stops with an error rather than print NaN.
 - `scene_file.rs`: `load` and `parse`, which read a TOML scene file into a `Scene` with `physics` (the `[physics]` settings, which both programs use), `cli` (the `[cli]` settings), `viewer` (the `[viewer]` settings) and `bodies` (each body's mass, position, velocity and colour). `main.rs` and the viewer both use it.
+- `message.rs`: `report`, which both programs use to print errors. It escapes control characters, because messages quote text from scene files, and never panics. Do not print errors with `eprintln!`.
 - `format.rs`: `format_real`, and `Display` for `Entity` and `EntityList`.
 - `main.rs` is thin: it reads the `[cli]` settings and the bodies from the scene file, and uses the `gravity` library crate. It holds no settings.
 
@@ -16,6 +17,8 @@ Invariants:
 - `scene_file` parses with the `toml` and `serde` crates. Every section and key is required except a body's `velocity` and the `[viewer]` key `viewport`, and unknown keys are errors.
 - The settings live only in the scene file. The code has no defaults for them.
 - `scene_file` rejects masses that are not finite and above zero and bodies that share a position, because `accelerations` would divide by zero.
+- `scene_file` rejects files over 64 MiB, a `window_size` side outside 1 to 16384, and positions and viewport corners beyond `f32::MAX`, which the viewer could not send to the GPU.
+- The package forbids `unsafe` code, in the root `Cargo.toml`.
 - A `softening_length` of zero must give bit-for-bit the unsoftened result, so that the default output does not change.
 
 - Floating-point operation order affects the printed output, and no test checks the full output. Do not use `mul_add`, `hypot` or `powi`, or reorder arithmetic, unless a change in output is intended.
