@@ -25,6 +25,7 @@
 # The correction is about G * m / (c^2 * r) of the pull, or v^2 / c^2 if that is larger. That is
 # too small to change the result for kilogram masses, and needs masses like those of stars to show.
 gravity = "general-relativity"
+# gravity = "newtonian"
 # Gravity is softened at distances near or below this length, in metres: the pull between two bodies
 # is G * m1 * m2 * r / (r^2 + softening_length^2)^(3/2). Zero or above.
 #
@@ -84,6 +85,12 @@ arrow_head_width_mm = 1.2
 trail_seconds = 0.75
 # Width of a trail, in millimetres. Above zero.
 trail_width_mm = 0.5
+
+# Optional: the region to show, in metres, with y pointing up. Without it, the view is fitted to the
+# bodies' starting positions. Give min (lower left corner) and max (upper right corner), each as
+# [x, y], with max above min on both axes. The whole region is visible, centred in the window.
+#
+viewport = { min = [-7e5, -7e5], max = [7e5, 7e5] }
 
 # Each [[body]] needs:
 #   mass:     kilograms, above zero
