@@ -2,12 +2,16 @@ name: CI
 
 on:
   pull_request:
+  # Weekly, for the audit alone: a new advisory can affect dependencies that have not changed.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -47,3 +51,49 @@ jobs:
       # Fails on known vulnerabilities. Warnings, such as unmaintained crates, are only printed.
       - name: Audit dependencies
         run: cargo audit
+
+  # Rebuilds the shader and fails if the committed one differs, which means that it is out of date
+  # or did not come from this source.
+  shader:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_GPU_VERSION: 0.11.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache the shader compiler
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-gpu
+            ~/.cache/rust-gpu
+          key: cargo-gpu-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_GPU_VERSION }}
+
+      - name: Install the shader compiler
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-gpu --version "$CARGO_GPU_VERSION" --locked
+
+      - name: Rebuild the shader
+        run: |
+          cargo gpu build \
+            --auto-install-rust-toolchain \
+            --shader-crate viewer/shader \
+            --target spirv-unknown-vulkan1.2 \
+            --output-dir target/shader
+          cargo run --locked -p gravity-viewer-shader --example finish_shader -- \
+            target/shader/gravity_viewer_shader.spv target/shader/finished.spv
+
+      - name: Compare it with the committed shader
+        run: |
+          if ! cmp target/shader/finished.spv viewer/src/shader.spv; then
+            echo "::error file=viewer/src/shader.spv::does not match viewer/shader: rebuild it as README.md describes"
+            exit 1
+          fi
