@@ -130,9 +130,9 @@ cargo run -p gravity-viewer --release
 
 It also reads `scene.toml` by default. Add `-- path/to/scene.toml` to show another scene.
 
-It needs a Vulkan 1.2 driver with the Vulkan memory model, installed on the machine. The Vulkan
-loader is opened at run time, so building needs no Vulkan SDK. On Linux, `nix-shell` puts the
-loader and the Wayland and X11 libraries on `LD_LIBRARY_PATH`.
+It needs a Vulkan 1.2 driver with the Vulkan memory model and tessellation shaders, installed on
+the machine. The Vulkan loader is opened at run time, so building needs no Vulkan SDK. On Linux,
+`nix-shell` puts the loader and the Wayland and X11 libraries on `LD_LIBRARY_PATH`.
 
 Options:
 
@@ -195,13 +195,15 @@ The `gravity` library and binary:
 The `gravity-viewer` package in `viewer/`:
 
 - `main.rs`: the window and event loop, the `[viewer]` settings and the command-line options.
-- `renderer.rs`: the Vulkan renderer, which draws a vertex list each frame.
-- `scene.rs`: the triangles for the trails, dots and velocity arrows.
+- `renderer.rs`: the Vulkan renderer, which sends the bodies to the GPU and draws them each frame.
+- `scene.rs`: the data that the GPU is sent each frame, in model coordinates.
+- `spirv.rs`: a fix to the compiled shader that rust-gpu cannot make itself.
 - `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
-- `viewport.rs`: the mapping from metres to pixels and to Vulkan coordinates.
-- `shader/`: the shader crate, written with rust-gpu. Its compiled output is `src/shader.spv`,
-  which is committed so that a normal build needs only stable Rust. After any shader change,
-  regenerate it and commit `src/shader.spv`:
+- `viewport.rs`: the region that the window shows, and its scale.
+- `shader/`: the shader crate, written with rust-gpu. Its vertex shaders convert metres to pixels,
+  and its tessellation shaders build the trails, dots and velocity arrows. Its compiled output is
+  `src/shader.spv`, which is committed so that a normal build needs only stable Rust. After any
+  shader change, regenerate it and commit `src/shader.spv`:
 
 ```sh
 # Once: install the shader compiler. It pins its own nightly Rust toolchain.

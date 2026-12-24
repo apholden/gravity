@@ -55,11 +55,6 @@ impl Trails {
         }
     }
 
-    /// The simulated seconds that a trail spans.
-    pub fn seconds(&self) -> f64 {
-        self.seconds
-    }
-
     /// Clears the trails and records the bodies' positions at time zero.
     pub fn start(&mut self, entities: &[Entity]) {
         self.samples.clear();
@@ -100,8 +95,9 @@ impl Trails {
         }
     }
 
-    /// The kept samples, oldest first, each with its age in simulated seconds.
-    pub fn samples(&self) -> impl Iterator<Item = TrailSample<'_>> {
+    /// The kept samples, oldest first, each with its age in simulated seconds. The iterator runs
+    /// from either end, so the caller can take the newest first with `rev`.
+    pub fn samples(&self) -> impl DoubleEndedIterator<Item = TrailSample<'_>> + ExactSizeIterator {
         self.samples.iter().map(|sample| TrailSample {
             age: self.now - sample.time,
             positions: &sample.positions,

@@ -5,9 +5,13 @@
 //! the scene's `dot_diameter_mm`, each with a velocity arrow and a trail that fades behind it. The
 //! viewport is the scene's `viewport` region when it has one, and otherwise is fitted to where the
 //! bodies start. Either way the view does not follow the bodies.
+//!
+//! The CPU sends only the bodies' state, in model coordinates, and the viewport's parameters. The
+//! GPU converts them to pixels and builds the shapes, so the CPU does no geometry.
 
 mod renderer;
 mod scene;
+mod spirv;
 mod trails;
 mod viewport;
 
@@ -145,8 +149,8 @@ struct App {
     entities: Vec<Entity>,
     /// The recent positions of the bodies, for their trails.
     trails: Trails,
-    /// The bodies' sRGB colours, in the same order.
-    colors: Vec<[u8; 3]>,
+    /// The bodies' linear RGB colours, in the same order.
+    colors: Vec<[f32; 3]>,
     dpi: Option<f64>,
     pixels_per_mm: f64,
     viewport: Option<Viewport>,
@@ -166,7 +170,7 @@ impl App {
         let (initial, colors) = scene
             .bodies
             .into_iter()
-            .map(|body| (body.entity, body.color))
+            .map(|body| (body.entity, scene::linear_rgb(body.color)))
             .unzip();
         Self {
             physics: scene.physics,
@@ -209,7 +213,8 @@ impl App {
         }
     }
 
-    /// Simulates the elapsed real time, then draws the bodies and asks for the next frame.
+    /// Simulates the elapsed real time, then sends the frame's parameters and the bodies' data to
+    /// the GPU, and asks for the next frame.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         let Some(window) = self.window.clone() else {
             return;
@@ -245,15 +250,15 @@ impl App {
         else {
             return;
         };
-        let vertices = scene::build(
-            &self.entities,
-            &self.colors,
-            &self.trails,
+        let params = scene::params(
             viewport,
             &self.settings,
             self.pixels_per_mm,
+            self.entities.len(),
+            self.trails.samples().len(),
         );
-        if let Err(error) = renderer.draw(&vertices) {
+        let data = scene::body_data(&self.entities, &self.colors, &self.trails);
+        if let Err(error) = renderer.draw(&params, &data) {
             self.fail(event_loop, error);
             return;
         }

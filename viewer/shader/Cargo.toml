@@ -13,3 +13,7 @@ spirv-std = "0.11.0"
 # The spirv attribute macros expand to code gated on `target_arch = "spirv"`, which rustc does not
 # know about when checking this crate for the host.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("spirv"))'] }
+
+# rust-gpu does not add the capability that the tessellation stages need by itself.
+[package.metadata.rust-gpu.build]
+capabilities = ["Tessellation"]
