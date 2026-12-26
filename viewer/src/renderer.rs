@@ -1427,46 +1427,46 @@ fn build_pipelines(
     samples: vk::SampleCountFlags,
 ) -> Result<Pipelines, Box<dyn Error>> {
     let trail_stages = [
-        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"trail_vs"),
+        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"trails::trail_vs"),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_CONTROL,
-            c"trail_tcs",
+            c"trails::trail_tcs",
         ),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_EVALUATION,
-            c"trail_tes",
+            c"trails::trail_tes",
         ),
-        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"main_fs"),
+        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"common::main_fs"),
     ];
     let dot_stages = [
-        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"dot_vs"),
+        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"dots::dot_vs"),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_CONTROL,
-            c"dot_tcs",
+            c"dots::dot_tcs",
         ),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_EVALUATION,
-            c"dot_tes",
+            c"dots::dot_tes",
         ),
-        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"main_fs"),
+        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"common::main_fs"),
     ];
     let arrow_stages = [
-        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"arrow_vs"),
+        shader_stage(module, vk::ShaderStageFlags::VERTEX, c"arrows::arrow_vs"),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_CONTROL,
-            c"arrow_tcs",
+            c"arrows::arrow_tcs",
         ),
         shader_stage(
             module,
             vk::ShaderStageFlags::TESSELLATION_EVALUATION,
-            c"arrow_tes",
+            c"arrows::arrow_tes",
         ),
-        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"main_fs"),
+        shader_stage(module, vk::ShaderStageFlags::FRAGMENT, c"common::main_fs"),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
