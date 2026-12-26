@@ -1,19 +1,13 @@
 # gravity
-A simple physics simulation to observe the effect of Newtonian gravity on a multi-body simulation
 
-By default, it places 3 stationary masses in a 1 x 1 meter space and
-simulates Newtonian gravity to accelerate them toward each other.  The simulation
-takes 100-millisecond steps, integrated with the 4th-order Runge-Kutta method, and
-runs for 100,000 steps.  It prints the position and velocity of the objects every
-1,000 steps.  The masses, step size, step count and print interval are the values of the default
-scene in `scene.toml`, and can be changed there. See [Scene files](#scene-files).
+A simulation of bodies under mutual gravity in 2D. The bodies come from a TOML scene file, and
+their gravity is either Newtonian or, to first post-Newtonian order, general relativity. The
+motion is integrated with the 4th-order Runge-Kutta method. The `gravity` command prints the
+positions and velocities of the bodies, and `gravity-viewer` draws them in a window, with Vulkan.
 
-A scene can use general relativity instead of Newtonian gravity: see
-[General relativity](#general-relativity).
-
-Using this, I was able to observe the velocities change direction over time,
-implying that 3 bodies, placed in an asymetric pattern, is enough to introduce
-angular momentum.
+The scenes are described in [Scenes](#scenes), and the file format in [Scene files](#scene-files).
+A scene can use [General relativity](#general-relativity) instead of Newtonian gravity, and the
+[Viewer](#viewer) section describes the window.
 
 ## Build and run
 
@@ -34,12 +28,85 @@ the SIMD code. The binaries need a CPU with those, roughly Intel Haswell (2013) 
 (2015) and later, and crash with an illegal instruction on older ones. A `RUSTFLAGS` environment
 variable overrides this setting.
 
+## Scenes
+
+To simulate a scene with `gravity`, or show it in the viewer, pass its path:
+
+```sh
+cargo run --release -- path/to/scene.toml
+cargo run -p gravity-viewer --release -- path/to/scene.toml
+```
+
+The settings in a scene file are described in [Scene files](#scene-files). The scenes that come
+with the program are described below.
+
+### Three bodies: `scene.toml`
+
+The default scene, for both programs. It has three stationary masses, of 1, 1 and 2 kg, in a
+1 x 1 metre space, which accelerate toward each other under Newtonian gravity.
+
+`gravity` takes 100,000 steps of 100 ms, which is 10,000 simulated seconds, and prints the state
+every 1,000 steps. In that time the bodies move only a few millimetres, so use the viewer to see
+the later motion. At the scene's time scale of 1,500 simulated seconds per real second, two of the
+bodies pass close to each other at about 77,000 simulated seconds, 51 real seconds in, and the
+first body leaves the fixed view after about 83 real seconds.
+
+Using this, I was able to observe the velocities change direction over time, implying that three
+bodies, placed in an asymmetric pattern, are enough to produce rotation, even from rest. The bodies
+turn about one another, while the total angular momentum of the system stays zero.
+
+### Random grid: `grid.toml`
+
+An 11x11 grid of 121 bodies, with one for each integer point from (-5, -5) to (5, 5). Each body's
+x and y are offset from its point by a random amount from -0.5 to 0.5, and its mass is random from
+0.5 to 5 kg. The offsets and masses were drawn once and are fixed in the file. The bodies start at
+rest. The scene uses Newtonian gravity with a softening length of 0.1 m.
+
+`gravity` runs 10,000 steps of 10 s, which is 100,000 simulated seconds, and prints every 100
+steps. At 1,500 simulated seconds per real second, that takes about 67 real seconds in the viewer.
+The trails span 5,000 simulated seconds, about 3.3 real seconds of path.
+
+### Relativistic grid: `relativity-grid.toml`
+
+A 51x51 grid of 2,601 bodies, with one for each integer point from (-25, -25) to (25, 25), spaced
+1,000,000 m apart and centred on the origin. Each x and y is offset from its grid point by up to
+0.3 of the spacing, and each mass is random and uniform from 5e28 to 5e29 kg. The offsets and
+masses were drawn once, from a fixed seed, and are fixed in the file. The bodies start at rest and
+collapse under their mutual gravity, with the first post-Newtonian correction from
+[General relativity](#general-relativity).
+
+The grid is about 5e7 m across. The softening length is 1e6 m, and the time step is 1 ms. The
+`gravity` run is 500 steps, or 0.5 s of simulated time, which is the first part of the collapse,
+and it prints every 250 steps. The peak speed reaches about 0.3 c at about 0.5 s, and the run stops
+there. At such speeds the first-order correction is only an approximation. In the viewer, the
+scene takes one step per frame at a time scale of 0.022, so the run takes about 22 real seconds.
+
+### Orbit precession: `precession.toml`
+
+Two equal bodies of about 1.4 solar masses, like neutron stars, are on elongated orbits about their
+centre of mass. They start 1,100 km apart at their farthest points. Under general relativity, the
+long axis of the orbits turns about 10.5 degrees per orbit, counterclockwise, the direction the
+bodies travel. An orbit takes about 0.188 simulated seconds, which is about 4.7 real seconds in the
+viewer, so a quarter turn takes about 40 real seconds. The program does not print the angle, so view
+the scene to see it:
+
+```sh
+cargo run -p gravity-viewer --release -- precession.toml
+```
+
+The trails show the turning. Each trail spans four orbits, so the four loops that it draws are
+offset from one another by the turn of the long axis.
+
+Set `gravity` to `"newtonian"` in that file and the axis stays still, so the turning comes from the
+correction alone. The bodies reach about 8% of the speed of light at closest approach, so this
+first-order correction is an approximation there; higher orders, which are left out, would change
+the angle somewhat.
+
 ## Scene files
 
 A scene is a TOML file. It has a `[physics]` table for both programs, a `[cli]` table for the
-`gravity` binary, a `[viewer]` table for `gravity-viewer`, and one `[[body]]` table per body. `scene.toml` is the default scene,
-`grid.toml` is an 11x11 grid of 121 bodies with random masses and offsets, and `precession.toml` is
-two neutron-star-like bodies on orbits that show general relativity's precession.
+`gravity` binary, a `[viewer]` table for `gravity-viewer`, and one `[[body]]` table per body. The
+scenes that come with the program are described in [Scenes](#scenes).
 
 ```toml
 [[body]]
@@ -62,10 +129,10 @@ the values in `scene.toml`, which you can change.
 | Key                | Meaning                                                                | Default scene |
 | ------------------ | ---------------------------------------------------------------------- | ------------- |
 | `gravity`          | The law of gravity: `"newtonian"` or `"general-relativity"`.           | `"newtonian"` |
-| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for no softening, or above. | `0.0` |
+| `softening_length` | Distance near or below which gravity is softened, in metres. Zero, for no softening, or above. | `0.001` |
 
 Softening stops bodies that nearly collide from being flung away at false speeds, which happens
-when the pull grows too fast for the time step to follow. `grid.toml` uses `0.1`.
+when the pull grows too fast for the time step to follow.
 
 ### General relativity
 
@@ -78,22 +145,9 @@ they hold only while speeds are far below the speed of light `c` and distances a
 
 The correction is about `G * m / (c^2 * r)` of the pull, or `v^2 / c^2` if that is larger. For the
 kilogram masses in `scene.toml` and `grid.toml` that is about 1e-27 to 1e-24, too small to change
-the output. It shows in scenes with masses like those of stars, such as `precession.toml`: two
-bodies of about 1.4 solar masses on elongated orbits, which start 1,100 km apart at their farthest
-points. Under general relativity the long axis of their orbits turns about 10.5 degrees per orbit,
-counterclockwise. The program does not print the angle, so view the scene to see it:
-
-```sh
-cargo run -p gravity-viewer --release -- precession.toml
-```
-
-The trails show the turning. Each trail spans four orbits, so the four loops that it draws are
-offset from one another by the turn of the long axis.
-
-Set `gravity` to `"newtonian"` in that file and the axis stays still, so the turning comes from the
-correction alone. The bodies reach about 8% of the speed of light at closest approach, so this
-first-order correction is an approximation there; higher orders, which are left out, would change
-the angle somewhat.
+the output. It shows in scenes with masses like those of stars, such as the one in
+[Orbit precession](#orbit-precession-precessiontoml). It also matters as the grid in
+[Relativistic grid](#relativistic-grid-relativity-gridtoml) collapses.
 
 ### Program settings
 
@@ -209,9 +263,7 @@ the push constants within 128 bytes. The GPU's other limits matter only in these
   in the default scene, about 20 real seconds), `trail_width_mm` wide, fading from the body's colour
   to the background. The trails are drawn under the dots and arrows.
 - The simulation advances at `time_scale` simulated seconds per real second (1,500 in the default
-  scene). In the default scene, two of the bodies pass close to each other at about 77,000
-  simulated seconds, 51 real seconds in, and the first body leaves the fixed view after about
-  83 real seconds.
+  scene).
 - An arrow's tip is where the body would be after `arrow_seconds` simulated seconds (20,000 in the
   default scene) at its present velocity, which is about 13 real seconds at the default rate.
 - A gap between frames longer than `max_frame_seconds` (one real second in the default scene),

@@ -1,8 +1,10 @@
 # The scene that the binaries simulate: the settings, then the initial state of the three-body
-# system.
+# system. Its bodies have masses of 1, 1 and 2 kg, and start at rest, placed asymmetrically.
 #
-# The bodies start at rest, placed asymmetrically, so that the system gains angular momentum as it
-# evolves.
+# Three bodies placed like this are enough to produce rotation, even from rest: their velocities
+# change direction over time as they turn about one another, while the total angular momentum of the
+# system stays zero. The `gravity` run covers 10,000 simulated seconds, in which the bodies move only
+# a few millimetres.
 
 # Settings for the physics, which both programs use.
 
