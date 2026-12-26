@@ -206,10 +206,12 @@ The `gravity-viewer` package in `viewer/`:
 - `scene.rs`: the data that the GPU is sent each frame, in model coordinates.
 - `trails.rs`: the recent positions of the bodies, which the trails are drawn from.
 - `viewport.rs`: the region that the window shows, and its scale.
-- `shader/`: the shader crate, written with rust-gpu. Its vertex shaders convert metres to pixels,
-  and its tessellation shaders build the trails, dots and velocity arrows. Its compiled output is
-  `src/shader.spv`, which is committed so that a normal build needs only stable Rust. After any
-  shader change, regenerate it and commit `src/shader.spv`:
+- `shader/`: the shader crate, written with rust-gpu. Its modules are `common`, which has the
+  parameters, the fragment shader and the conversions to pixels that all shapes share; `buffer`,
+  which reads the storage buffer; and `trails`, `dots` and `arrows`, one for each shape, with its
+  vertex and tessellation shaders. Its compiled output is `src/shader.spv`, which is committed so
+  that a normal build needs only stable Rust. After any shader change, regenerate it and commit
+  `src/shader.spv`:
 
 ```sh
 # Once: install the shader compiler. It pins its own nightly Rust toolchain.
