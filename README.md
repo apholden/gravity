@@ -136,11 +136,62 @@ cargo run -p gravity-viewer --release
 
 It also reads `scene.toml` by default. Add `-- path/to/scene.toml` to show another scene.
 
-It needs a Vulkan 1.2 driver with the Vulkan memory model and tessellation shaders, installed on
-the machine. The Vulkan loader is opened at run time, so building needs no Vulkan SDK. On Linux,
-`nix-shell` puts the loader and the Wayland and X11 libraries on `LD_LIBRARY_PATH`.
+It needs a GPU and driver that meet the [GPU requirements](#gpu-requirements). The Vulkan loader is
+opened at run time, so building needs no Vulkan SDK. On Linux, `nix-shell` puts the loader and the
+Wayland and X11 libraries on `LD_LIBRARY_PATH`.
 
-Options:
+### GPU requirements
+
+Only the viewer uses the GPU. The `gravity` binary, and the simulation inside the viewer, run on the
+CPU.
+
+The viewer uses a device only if it has all of these:
+
+| Requirement                 | Why                                                                          |
+| --------------------------- | ---------------------------------------------------------------------------- |
+| Vulkan 1.2                  | The shaders are compiled for it.                                             |
+| `vulkanMemoryModel` feature | The compiled shaders declare the Vulkan memory model. Optional in Vulkan 1.2, required in 1.3. |
+| `tessellationShader` feature | The trails, dots and arrows are all built by tessellation shaders, with no fallback. Optional in every Vulkan version. |
+| `VK_KHR_swapchain`, a graphics queue, and a queue that can present to the window | To draw to the window. |
+
+So a driver for Vulkan 1.3 or later needs only `tessellationShader` checked. Desktop GPUs have
+had tessellation hardware since the days of Direct3D 11, so on an old desktop GPU the driver's Vulkan
+version or the memory model is more likely to be what is missing. Some mobile GPUs lack tessellation.
+
+By their source code, these drivers meet the version and feature requirements:
+
+| Driver                  | GPUs                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| Mesa RADV (Linux)       | AMD GCN (most of Radeon HD 7000) and later.                                      |
+| Mesa ANV (Linux)        | Intel Skylake (6th generation Core) and later.                                   |
+| Mesa NVK (Linux)        | NVIDIA Maxwell (GeForce GTX 750 and 900 series) and later. Kepler has tessellation but not the memory model. |
+| MoltenVK 1.3.0 or later (macOS) | Macs that can run it. Earlier versions lack the memory model.            |
+
+Only Mesa's software driver, llvmpipe, has been tried for this list: it runs the viewer without a
+GPU. For other drivers, including the vendors' own for Windows and Linux, check with
+`vulkaninfo`, from the Vulkan tools:
+
+```sh
+vulkaninfo | grep -E "apiVersion|deviceName|tessellationShader |vulkanMemoryModel "
+```
+
+`apiVersion` must be 1.2 or later and both features `true`. If no device qualifies, the viewer exits
+with an error that lists what it needs. If several do, it prefers a discrete GPU, then an integrated
+one.
+
+The limits that Vulkan guarantees are enough for the shaders: tessellation levels stay below 64 and
+the push constants within 128 bytes. The GPU's other limits matter only in these cases:
+
+- **Many bodies:** each body takes up to about 16 KiB of storage buffer when its trail is full, so
+  the 2,601 bodies of `relativity-grid.toml` take up to about 43 MB, in each of two buffers. The
+  buffers grow in powers of two, so allow 64 MiB each. Vulkan guarantees a `maxStorageBufferRange` of
+  only 128 MiB, about 8,100 bodies with full trails. Beyond the device's limit the viewer stops with
+  an error.
+- **Large windows:** the window must fit the device's largest image, framebuffer and viewport.
+- **Antialiasing:** the viewer uses 4x multisampling, which Vulkan guarantees for ordinary colour
+  formats, or the most that the device has if it lacks 4x.
+
+### Options
 
 - `--dpi <number>`: the display's physical pixels per inch. Without it, the viewer assumes
   96 dpi times the window's scale factor, because winit cannot report the true density, so the
@@ -148,7 +199,7 @@ Options:
   The value must be from 1 to 100000.
 - `--help`: print the options.
 
-What it shows:
+### What it shows
 
 - Each body is a dot `dot_diameter_mm` across (4 mm in the default scene), in its colour from the
   scene file.
